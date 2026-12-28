@@ -1,0 +1,20 @@
+name: Build Dash Learner Geode
+on:
+  push:
+    branches: [dash-learner-build]
+    paths:
+      - 'DashLearner/**'
+      - '.github/workflows/dash-learner-build.yml'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: geode-sdk/build-geode-mod@main
+        with:
+          path: DashLearner
+          sdk: given
+          target: Win64
+          combine: true
