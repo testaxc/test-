@@ -1,4 +1,4 @@
-# Dash Learner v0.4.0 — Geode source
+# Dash Learner v0.4.1 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -21,3 +21,6 @@ Option B: GitHub Actions (no local SDK required)
 
 ## Experimental neuroevolution
 Neuro uses a small neural controller for each of eight gamemodes, taking geometry proximity, ground state, velocity, speed, gravity, and the current button state as inputs. It may tap, hold, release or wait based on the sensed state, rather than editing a predefined click schedule. It starts from a rough heuristic and evolves weights from trial fitness; occasional larger mutations explore different behaviour. Timing mode retains the original timestamp optimiser. The geometry sensor is a static snapshot of approximate object rectangles taken at reset; moving or changing objects, slopes, portals and other special interactions are not fully modelled. Other gamemodes have experimental policies, not guaranteed solutions. The standalone controller tests cover sensor response, mutation, fitness and persistence; actual in-game behaviour needs testing.
+
+## Training history (G button)
+Open the G pause-menu button to see the selected mode’s recorded outcomes. X is actual attempt number, Y is percentage. Each page contains up to 40 outcomes; arrows page through records or select individual trials. Auto scales Y to the page’s highest progress, Full fixes Y at 100%. Red: hazard, orange: solid or slope, gray: other/unknown, green: completion. The detail panel shows the collision object ID when available, gamemode, input state, grounded state, coordinates and velocity. History is saved independently for each level and mode. Older attempts were not recorded by v0.4.0 and cannot appear retroactively. Collision classification is based on the object supplied by the native death hook, not inferred intent.

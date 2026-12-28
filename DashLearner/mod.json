@@ -3,7 +3,7 @@
   "gd": {"win": "2.2081"},
   "id": "ccoil.dashlearner",
   "name": "Dash Learner",
-  "version": "v0.4.0",
+  "version": "v0.4.1",
   "developer": "C_Coil",
   "description": "Experimental sensor-based neuroevolution and timing training for local classic levels."
 }
