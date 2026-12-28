@@ -36,6 +36,7 @@ public:
     explicit Learner(std::uint32_t seed=std::random_device{}()):rng(seed){}
     void begin() {
         running=true;++attempts;candidate=bestPlan;
+        if(best.percent<0 && attempts==1){candidate={{2,12}};return;}
         Tick center=std::max<Tick>(0,best.tick);
         // Every 12th attempt re-examines an earlier segment; most mutations stay near the frontier.
         Tick window=attempts%12==0?960:300;
