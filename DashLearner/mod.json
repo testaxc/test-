@@ -1,0 +1,9 @@
+{
+  "geode": "5.11.2",
+  "gd": {"win": "2.2081"},
+  "id": "ccoil.dashlearner",
+  "name": "Dash Learner",
+  "version": "v0.3.0",
+  "developer": "C_Coil",
+  "description": "Local cube level evolutionary training and native attempt statistics."
+}
