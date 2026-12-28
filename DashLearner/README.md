@@ -1,4 +1,4 @@
-# Dash Learner v0.4.1 — Geode source
+# Dash Learner v0.4.2 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -24,3 +24,6 @@ Neuro uses a small neural controller for each of eight gamemodes, taking geometr
 
 ## Training history (G button)
 Open the G pause-menu button to see the selected mode’s recorded outcomes. X is actual attempt number, Y is percentage. Each page contains up to 40 outcomes; arrows page through records or select individual trials. Auto scales Y to the page’s highest progress, Full fixes Y at 100%. Red: hazard, orange: solid or slope, gray: other/unknown, green: completion. The detail panel shows the collision object ID when available, gamemode, input state, grounded state, coordinates and velocity. History is saved independently for each level and mode. Older attempts were not recorded by v0.4.0 and cannot appear retroactively. Collision classification is based on the object supplied by the native death hook, not inferred intent.
+
+## Saved sessions (S button)
+Six slots per local level, each with independent Neuro and Timing brains and logs. Slot 1 uses the original filenames, preserving existing data. Slots 2–6 start empty until trained. Select a row to save and stop current training and switch slots. The selected slot persists across restarts, and the HUD identifies it. Run / total counts attempts since opening this level or switching slots versus all attempts in this slot. The history graph uses the selected slot.
