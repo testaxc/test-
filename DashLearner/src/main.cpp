@@ -294,7 +294,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             if(f->local.sampleDue(f->tick,mode))
                 f->sense=f->sensors.sample(p.x,p.y,static_cast<float>(m_player1->m_yVelocity),
                     m_player1->m_playerSpeed,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,mode);
-            sendButton(f->local.decide(f->sense,p.x,f->tick));
+            sendButton(f->local.decide(f->sense,p.x,f->tick,f->peak));
         }else if(f->training==1){
             auto mode=playerMode();
             if(mode!=f->neuro.current){

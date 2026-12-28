@@ -15,7 +15,7 @@ public:
     SessionStore(std::filesystem::path dir,std::string level):root(std::move(dir)),prefix(std::move(level)){}
     SessionPaths paths(unsigned slot)const{
         auto base=prefix+(slot==1?std::string{}:"-s"+std::to_string(slot));
-        return {root/(base+"-v031.brain"),root/(base+"-neuro1.brain"),root/(base+"-timing.history"),root/(base+"-neuro.history"),root/(base+"-local1.brain"),root/(base+"-local.history")};
+        return {root/(base+"-v031.brain"),root/(base+"-neuro1.brain"),root/(base+"-timing.history"),root/(base+"-neuro.history"),root/(base+"-local2.brain"),root/(base+"-local2.history")};
     }
     unsigned selected()const{
         std::ifstream in(root/(prefix+"-selected.session"));unsigned n=1;

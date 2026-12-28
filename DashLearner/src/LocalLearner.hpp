@@ -23,7 +23,7 @@ class LocalLearner {
     bool pending=false,startedHeld=false;
     Decision active{};
     Tick releaseUntil=0,pressUntil=0;
-    float lastDeathX=0;
+    float lastDeathX=0,paidProgress=0;
     unsigned repeated=0;
     static constexpr std::size_t stateLimit=100000;
     static unsigned idx(LocalAction a){return static_cast<unsigned>(a);}
@@ -81,8 +81,7 @@ public:
         auto& st=it->second;auto i=idx(d.action);
         auto& n=st.visits[i];if(n<1000000)++n;
         float rate=n<5?.35f:.18f;
-        st.value[i]=std::clamp(st.value[i]+rate*(reward-st.value[i]),-5.f,4.f);
-        if(reward>0)positive+=reward;else negative-=reward;
+        st.value[i]=std::clamp(st.value[i]+rate*(reward-st.value[i]),-30.f,15.f);
     }
     LocalAction choose(Sense const& s,float x){
         auto k=key(s,x);auto p=prior(s);
@@ -101,21 +100,25 @@ public:
         }
         return static_cast<LocalAction>(chosen);
     }
+    // One point per newly reached percentage point; no survival/tick farming.
+    static float deathPenalty(float percent){return 3.f+.4f*std::clamp(percent,0.f,100.f);}
+    float rewardProgress(float percent){
+        float now=std::clamp(percent,0.f,100.f);
+        float gain=std::max(0.f,now-paidProgress);
+        paidProgress=std::max(paidProgress,now);positive+=gain;return gain;
+    }
     void begin(){
-        ++attempts;running=true;held=false;nextDecision=0;current=Mode::Cube;pending=false;recent.clear();positive=negative=0;
+        ++attempts;running=true;held=false;nextDecision=0;current=Mode::Cube;pending=false;recent.clear();positive=negative=0;paidProgress=0;
     }
     bool sampleDue(Tick tick,Mode mode)const{return !pending||tick>=nextDecision||mode!=current;}
-    bool decide(Sense const& s,float x,Tick tick){
+    bool decide(Sense const& s,float x,Tick tick,float percent){
         if(!running)return false;
         if(sampleDue(tick,s.mode)){
             if(pending){
-                float delta=std::max(0.f,x-active.x);
-                // Reward survival and progressing into another spatial cell.
-                float r=delta>1.f?.22f+std::min(delta/100.f,.8f):-.12f;
-                if(segment(x)>segment(active.x))r+=.45f;
-                if(frontier(active.x))learn(active,r);else if(r>0)positive+=r;else negative-=r;
+                float gain=rewardProgress(percent);
+                if(frontier(active.x)&&gain>0.f)learn(active,gain);
                 recent.push_back(active);if(recent.size()>3)recent.pop_front();
-            }
+            }else paidProgress=std::clamp(percent,0.f,100.f);
             if(current!=s.mode)held=false;
             current=s.mode;
             action=choose(s,x);active={key(s,x),action,x,tick};pending=true;
@@ -135,15 +138,22 @@ public:
     bool finish(Score score,bool won,float x){
         if(!running)return false;
         running=false;held=false;last=score;
-        if(won){++wins;score.percent=100.f;if(pending)learn(active,3.f);}
-        else{
+        if(won)score.percent=100.f;
+        if(pending){float gain=rewardProgress(score.percent);if(gain>0.f&&frontier(active.x))learn(active,gain);}
+        if(won){
+            ++wins;positive+=15.f;if(pending)learn(active,15.f);
+        }else{
             ++deaths;
-            // Penalise the fatal action and recent decisions with decaying credit.
-            if(pending)learn(active,-4.f);
-            float penalty=-1.8f;
-            for(auto it=recent.rbegin();it!=recent.rend();++it){
-                if(pending&&x-it->x<=150.f)learn(*it,penalty);
-                penalty*=.5f;
+            // Single escalating terminal penalty, distributed across recent actions.
+            // This is a fixed total, NOT a separate full penalty for every action.
+            negative=deathPenalty(score.percent);
+            if(pending){
+                std::array<Decision,4> credit{};std::array<float,4> weights{.60f,.25f,.10f,.05f};
+                credit[0]=active;std::size_t count=1;float total=weights[0];
+                for(auto it=recent.rbegin();it!=recent.rend()&&count<credit.size();++it){
+                    if(std::abs(x-it->x)<=150.f){credit[count]=*it;total+=weights[count];++count;}
+                }
+                for(std::size_t i=0;i<count;++i)learn(credit[i],-negative*weights[i]/total);
             }
             if(std::abs(x-lastDeathX)<40.f)++repeated;else repeated=1;
             lastDeathX=x;
@@ -159,7 +169,7 @@ public:
         std::error_code ec;std::filesystem::create_directories(path.parent_path(),ec);if(ec)return false;
         std::ofstream out(tmp,std::ios::trunc);if(!out)return false;
         out.precision(10);
-        out<<"DASHLOCAL1\n"<<best.percent<<' '<<best.tick<<' '<<best.seconds<<' '<<attempts<<' '<<deaths<<' '<<wins<<' '<<furthestX<<' '<<knownFrontier<<' '<<lastDeathX<<' '<<repeated<<' '<<states.size()<<'\n';
+        out<<"DASHLOCAL2\n"<<best.percent<<' '<<best.tick<<' '<<best.seconds<<' '<<attempts<<' '<<deaths<<' '<<wins<<' '<<furthestX<<' '<<knownFrontier<<' '<<lastDeathX<<' '<<repeated<<' '<<states.size()<<'\n';
         for(auto const& [k,s]:states){out<<k;for(unsigned i=0;i<actionCount;++i)out<<' '<<s.value[i]<<' '<<s.visits[i];out<<'\n';}
         out.close();if(!out)return false;
         std::filesystem::remove(bak,ec);ec.clear();bool exists=std::filesystem::exists(path,ec);if(ec)return false;
@@ -169,13 +179,13 @@ public:
     }
     bool load(std::filesystem::path const& path){
         std::ifstream in(path);std::string magic;Score s;std::uint64_t a,d,w;float fx,lx;bool known;unsigned rep;std::size_t count;
-        if(!(in>>magic>>s.percent>>s.tick>>s.seconds>>a>>d>>w>>fx>>known>>lx>>rep>>count)||magic!="DASHLOCAL1"||count>stateLimit||
+        if(!(in>>magic>>s.percent>>s.tick>>s.seconds>>a>>d>>w>>fx>>known>>lx>>rep>>count)||magic!="DASHLOCAL2"||count>stateLimit||
             !std::isfinite(s.percent)||s.percent< -1.f||s.percent>100.f||s.tick<0||!std::isfinite(s.seconds)||s.seconds<0||
             !std::isfinite(fx)||!std::isfinite(lx))return false;
         std::unordered_map<std::uint64_t,LocalState> loaded;
         for(std::size_t j=0;j<count;++j){
             std::uint64_t k;LocalState st;if(!(in>>k))return false;
-            for(unsigned i=0;i<actionCount;++i)if(!(in>>st.value[i]>>st.visits[i])||!std::isfinite(st.value[i])||st.value[i]<-5||st.value[i]>4||st.visits[i]>1000000)return false;
+            for(unsigned i=0;i<actionCount;++i)if(!(in>>st.value[i]>>st.visits[i])||!std::isfinite(st.value[i])||st.value[i]<-30||st.value[i]>15||st.visits[i]>1000000)return false;
             if(!loaded.emplace(k,st).second)return false;
         }
         states=std::move(loaded);best=s;attempts=a;deaths=d;wins=w;furthestX=fx;knownFrontier=known;lastDeathX=lx;repeated=rep;return true;

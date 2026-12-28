@@ -6,12 +6,12 @@ int main(){
     auto distant=map.sample(-100,15,0,1,true,false,false,dash::Mode::Cube);
     auto close=map.sample(40,15,0,1,true,false,false,dash::Mode::Cube);
     dash::LocalLearner n(10);n.begin();
-    assert(!n.decide(distant,-100,0));
+    assert(!n.decide(distant,-100,0,0));
     auto key=dash::LocalLearner::key(distant,-100);auto action=n.action;
-    n.decide(distant,-70,8);assert(n.positive>0);assert(n.value(key,action)>0);
+    n.decide(distant,-70,8,1);assert(n.positive>0);assert(n.value(key,action)>0);
     auto fatal=dash::LocalLearner::key(close,40);
-    n.decide(close,40,n.nextDecision);auto failed=n.action;
-    n.finish({5.9f,70,.3},false,40);assert(n.negative>=4&&n.value(fatal,failed)<0);
+    n.decide(close,40,n.nextDecision,5);auto failed=n.action;
+    n.finish({5.9f,70,.3},false,40);assert(std::abs(n.negative-5.36f)<.001f&&std::abs(n.positive-5.9f)<.001f&&n.value(fatal,failed)<0);
     assert(n.stateCount()>1&&n.deaths==1&&n.best.percent==5.9f);
     // Same local sensory situation in another section is independent.
     assert(dash::LocalLearner::key(close,300)!=fatal);
@@ -24,9 +24,19 @@ int main(){
     bool longHold=false,tap=false;
     for(unsigned seed=0;seed<1000&&(!longHold||!tap);++seed){
         dash::LocalLearner trial(seed);trial.begin();
-        bool down=trial.decide(close,40,0);
-        if(trial.action==dash::LocalAction::HoldLong){assert(down&&trial.decide(close,42,50));longHold=true;}
-        if(trial.action==dash::LocalAction::Tap){assert(down&&!trial.decide(close,42,9));tap=true;}
+        bool down=trial.decide(close,40,0,0);
+        if(trial.action==dash::LocalAction::HoldLong){assert(down&&trial.decide(close,42,50,.1f));longHold=true;}
+        if(trial.action==dash::LocalAction::Tap){assert(down&&!trial.decide(close,42,9,.1f));tap=true;}
     }
-    assert(longHold&&tap);std::cout<<"Local reward, penalty, persistence and hold tests passed\n";
+    assert(longHold&&tap);
+    assert(std::abs(dash::LocalLearner::deathPenalty(10)-7.f)<.001f);
+    assert(std::abs(dash::LocalLearner::deathPenalty(50)-23.f)<.001f);
+    dash::LocalLearner balanced(42);balanced.begin();balanced.decide(distant,0,0,0);
+    balanced.decide(distant,0,8,0);assert(balanced.positive==0.f);
+    balanced.decide(distant,20,balanced.nextDecision,5);
+    balanced.decide(distant,20,balanced.nextDecision,5);assert(balanced.positive==5.f);
+    balanced.finish({10,100,.4},false,100);assert(balanced.positive==10.f&&balanced.negative==7.f);
+    dash::LocalLearner complete(42);complete.begin();complete.decide(distant,0,0,0);
+    complete.finish({100,100,.4},true,100);assert(complete.positive==115.f&&complete.negative==0.f);
+    std::cout<<"Local reward, penalty, persistence and hold tests passed\n";
 }
