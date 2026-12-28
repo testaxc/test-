@@ -21,10 +21,12 @@ struct Trial {
     Outcome outcome=Outcome::Other;
     bool held=false, grounded=false, flipped=false;
     std::uint64_t inputs=0;
+    float reward=0,penalty=0;
     bool valid()const{
         return attempt>0 && std::isfinite(percent)&&percent>=0&&percent<=100
             &&std::isfinite(seconds)&&seconds>=0
             &&std::isfinite(x)&&std::isfinite(y)&&std::isfinite(velocity)&&std::isfinite(hazard)
+            &&std::isfinite(reward)&&reward>=0&&std::isfinite(penalty)&&penalty>=0
             &&static_cast<unsigned>(mode)<modes&&static_cast<unsigned>(outcome)<4;
     }
 };
@@ -42,6 +44,8 @@ public:
             std::istringstream row(line);
             if(!(row>>t.attempt>>t.percent>>t.seconds>>t.x>>t.y>>t.velocity>>t.hazard
                  >>t.objectId>>mode>>cause>>t.held>>t.grounded>>t.flipped>>t.inputs))continue;
+            // Older history rows do not contain reward totals.
+            if(!(row>>t.reward>>t.penalty)){t.reward=0;t.penalty=0;}
             t.mode=static_cast<Mode>(mode);t.outcome=static_cast<Outcome>(cause);
             if(t.valid()&&(trials.empty()||t.attempt>trials.back().attempt))trials.push_back(t);
         }
@@ -56,7 +60,7 @@ public:
         out.precision(10);
         out<<t.attempt<<' '<<t.percent<<' '<<t.seconds<<' '<<t.x<<' '<<t.y<<' '<<t.velocity<<' '<<t.hazard
            <<' '<<t.objectId<<' '<<static_cast<unsigned>(t.mode)<<' '<<static_cast<unsigned>(t.outcome)
-           <<' '<<t.held<<' '<<t.grounded<<' '<<t.flipped<<' '<<t.inputs<<'\n';
+           <<' '<<t.held<<' '<<t.grounded<<' '<<t.flipped<<' '<<t.inputs<<' '<<t.reward<<' '<<t.penalty<<'\n';
         out.flush();return static_cast<bool>(out);
     }
 };

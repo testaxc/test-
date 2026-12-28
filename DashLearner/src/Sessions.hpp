@@ -1,10 +1,11 @@
 #pragma once
 #include "History.hpp"
+#include "LocalLearner.hpp"
 
 namespace dash {
 constexpr unsigned sessionCount=6;
 struct SessionPaths {
-    std::filesystem::path timing,neuro,timingHistory,neuroHistory;
+    std::filesystem::path timing,neuro,timingHistory,neuroHistory,local,localHistory;
 };
 class SessionStore {
     std::filesystem::path root;
@@ -14,7 +15,7 @@ public:
     SessionStore(std::filesystem::path dir,std::string level):root(std::move(dir)),prefix(std::move(level)){}
     SessionPaths paths(unsigned slot)const{
         auto base=prefix+(slot==1?std::string{}:"-s"+std::to_string(slot));
-        return {root/(base+"-v031.brain"),root/(base+"-neuro1.brain"),root/(base+"-timing.history"),root/(base+"-neuro.history")};
+        return {root/(base+"-v031.brain"),root/(base+"-neuro1.brain"),root/(base+"-timing.history"),root/(base+"-neuro.history"),root/(base+"-local1.brain"),root/(base+"-local.history")};
     }
     unsigned selected()const{
         std::ifstream in(root/(prefix+"-selected.session"));unsigned n=1;
@@ -44,12 +45,14 @@ public:
 struct SessionData {
     Learner timing;
     NeuroLearner neuro;
-    History timingHistory,neuroHistory;
+    LocalLearner local;
+    History timingHistory,neuroHistory,localHistory;
     bool load(SessionPaths const& p){
-        if(!SessionStore::loadBrain(timing,p.timing)||!SessionStore::loadBrain(neuro,p.neuro))return false;
-        if(!timingHistory.load(p.timingHistory)||!neuroHistory.load(p.neuroHistory))return false;
+        if(!SessionStore::loadBrain(timing,p.timing)||!SessionStore::loadBrain(neuro,p.neuro)||!SessionStore::loadBrain(local,p.local))return false;
+        if(!timingHistory.load(p.timingHistory)||!neuroHistory.load(p.neuroHistory)||!localHistory.load(p.localHistory))return false;
         if(!timingHistory.trials.empty())timing.attempts=std::max(timing.attempts,timingHistory.trials.back().attempt);
         if(!neuroHistory.trials.empty())neuro.attempts=std::max(neuro.attempts,neuroHistory.trials.back().attempt);
+        if(!localHistory.trials.empty())local.attempts=std::max(local.attempts,localHistory.trials.back().attempt);
         return true;
     }
 };
@@ -58,12 +61,13 @@ struct SessionSummary {
     bool valid=true;
     std::uint64_t timingAttempts=0,neuroAttempts=0;
     float timingBest=-1,neuroBest=-1;
+    std::uint64_t localAttempts=0;float localBest=-1;
 };
 inline SessionSummary sessionSummary(SessionStore const& store,unsigned slot){
     SessionSummary s;s.slot=slot;
-    auto p=store.paths(slot);Learner t;NeuroLearner n;
-    s.valid=SessionStore::loadBrain(t,p.timing)&&SessionStore::loadBrain(n,p.neuro);
-    s.timingAttempts=t.attempts;s.neuroAttempts=n.attempts;s.timingBest=t.best.percent;s.neuroBest=n.best.percent;
+    auto p=store.paths(slot);Learner t;NeuroLearner n;LocalLearner l;
+    s.valid=SessionStore::loadBrain(t,p.timing)&&SessionStore::loadBrain(n,p.neuro)&&SessionStore::loadBrain(l,p.local);
+    s.timingAttempts=t.attempts;s.neuroAttempts=n.attempts;s.timingBest=t.best.percent;s.neuroBest=n.best.percent;s.localAttempts=l.attempts;s.localBest=l.best.percent;
     return s;
 }
 }

@@ -1,4 +1,4 @@
-# Dash Learner v0.4.2 — Geode source
+# Dash Learner v0.5.0 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -27,3 +27,6 @@ Open the G pause-menu button to see the selected mode’s recorded outcomes. X i
 
 ## Saved sessions (S button)
 Six slots per local level, each with independent Neuro and Timing brains and logs. Slot 1 uses the original filenames, preserving existing data. Slots 2–6 start empty until trained. Select a row to save and stop current training and switch slots. The selected slot persists across restarts, and the HUD identifies it. Run / total counts attempts since opening this level or switching slots versus all attempts in this slot. The history graph uses the selected slot.
+
+## Neuro V2 (V2 mode)
+The V2 controller uses localized action-value learning (not a neural-network weight mutation), based on 90-unit spatial cells plus sensor state. It selects waiting, taps, 24-tick holds, 72-tick holds, or release intervals. It rewards observed forward progress and passing spatial cells, penalizes the fatal action and recent decisions, and concentrates exploration near the furthest known point. Repeated earlier failures allow recovery exploration. V2 stores a separate brain and history per slot. The other modes remain unchanged. HUD shows reward/penalty totals for the running attempt. It is still experimental and does not guarantee human-like performance.

@@ -22,7 +22,7 @@ namespace {
     // Gameplay, pause and command hooks all run on the game thread.
     PlayLayer* activeLayer = nullptr;
     constexpr float panelWidth=178.f;
-    constexpr float panelHeight=96.f;
+    constexpr float panelHeight=110.f;
 
     CCLabelBMFont* makeLabel(char const* text, float scale, CCPoint position, CCPoint anchor) {
         auto label=CCLabelBMFont::create(text,"bigFont.fnt");
@@ -35,13 +35,14 @@ class $modify(DashLearnerLayer, PlayLayer) {
     struct Fields {
         dash::Learner learner;
         dash::NeuroLearner neuro;
+        dash::LocalLearner local;
         dash::SensorMap sensors;
         dash::Sense sense;
-        dash::History neuroHistory, timingHistory;
+        dash::History neuroHistory, timingHistory, localHistory;
         dash::SessionStore sessions;
         unsigned slot=1;
-        std::uint64_t neuroRun=0,timingRun=0;
-        bool experimental=true;
+        std::uint64_t neuroRun=0,timingRun=0,localRun=0;
+        unsigned training=2; // 0 Timing, 1 Neuro V1, 2 Local reward V2
         bool armed=false, ready=false, held=false;
         dash::Tick origin=0, tick=0;
         double elapsed=0, hudDelay=0;
@@ -49,8 +50,8 @@ class $modify(DashLearnerLayer, PlayLayer) {
         std::uint64_t pulses=0;
         CCLayerColor* panel=nullptr;
         CCLabelBMFont* title=nullptr;
-        std::array<CCLabelBMFont*,7> values{};
-        std::filesystem::path savePath, neuroPath;
+        std::array<CCLabelBMFont*,8> values{};
+        std::filesystem::path savePath, neuroPath, localPath;
         std::string message="Idle";
     };
 
@@ -61,19 +62,21 @@ class $modify(DashLearnerLayer, PlayLayer) {
     }
     bool isArmed(){return m_fields->armed;}
     bool canTrain(){return m_fields->ready && eligible();}
-    bool isExperimental(){return m_fields->experimental;}
+    unsigned trainingMode(){return m_fields->training;}
+    char const* trainingLabel(){switch(trainingMode()){case 0:return "Timing";case 1:return "Neuro";default:return "V2";}}
+    char const* modeButton(){switch(trainingMode()){case 0:return "T";case 1:return "N";default:return "V2";}}
     unsigned currentSlot(){return m_fields->slot;}
     dash::SessionSummary summary(unsigned slot){
         auto f=m_fields.self();
-        if(slot==f->slot)return {slot,true,f->learner.attempts,f->neuro.attempts,f->learner.best.percent,f->neuro.best.percent};
+        if(slot==f->slot)return {slot,true,f->learner.attempts,f->neuro.attempts,f->learner.best.percent,f->neuro.best.percent,f->local.attempts,f->local.best.percent};
         return dash::sessionSummary(f->sessions,slot);
     }
     void applySession(unsigned slot,dash::SessionData&& loaded){
         auto f=m_fields.self();auto paths=f->sessions.paths(slot);
-        f->slot=slot;f->savePath=paths.timing;f->neuroPath=paths.neuro;
-        f->learner=std::move(loaded.timing);f->neuro=std::move(loaded.neuro);
-        f->timingHistory=std::move(loaded.timingHistory);f->neuroHistory=std::move(loaded.neuroHistory);
-        f->timingRun=0;f->neuroRun=0;f->peak=0;f->elapsed=0;f->tick=0;f->pulses=0;f->sense={};
+        f->slot=slot;f->savePath=paths.timing;f->neuroPath=paths.neuro;f->localPath=paths.local;
+        f->learner=std::move(loaded.timing);f->neuro=std::move(loaded.neuro);f->local=std::move(loaded.local);
+        f->timingHistory=std::move(loaded.timingHistory);f->neuroHistory=std::move(loaded.neuroHistory);f->localHistory=std::move(loaded.localHistory);
+        f->timingRun=0;f->neuroRun=0;f->localRun=0;f->peak=0;f->elapsed=0;f->tick=0;f->pulses=0;f->sense={};
     }
     bool switchSession(unsigned slot){
         auto f=m_fields.self();
@@ -86,13 +89,13 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(!persist()||!f->sessions.select(slot)){refreshHud();return false;}
         applySession(slot,std::move(loaded));f->message="Loaded";refreshHud();return true;
     }
-    dash::History& history(){auto f=m_fields.self();return f->experimental?f->neuroHistory:f->timingHistory;}
+    dash::History& history(){auto f=m_fields.self();return f->training==2?f->localHistory:f->training==1?f->neuroHistory:f->timingHistory;}
     dash::Trial captureTrial(PlayerObject* player, GameObject* object, bool complete){
         auto f=m_fields.self();dash::Trial t;
-        t.attempt=f->experimental?f->neuro.attempts:f->learner.attempts;
+        t.attempt=f->training==2?f->local.attempts:f->training==1?f->neuro.attempts:f->learner.attempts;
         t.percent=std::clamp(f->peak,0.f,100.f);t.seconds=f->elapsed;
         t.mode=playerMode();t.held=f->held;t.inputs=f->pulses;
-        t.hazard=f->experimental?f->sense.hazardDistance:300.f;
+        t.hazard=f->training!=0?f->sense.hazardDistance:300.f;
         if(player){auto pos=player->getPosition();t.x=pos.x;t.y=pos.y;
             t.velocity=static_cast<float>(player->m_yVelocity);t.grounded=player->m_isOnGround;t.flipped=player->m_isUpsideDown;}
         if(complete)t.outcome=dash::Outcome::Complete;
@@ -103,11 +106,12 @@ class $modify(DashLearnerLayer, PlayLayer) {
         }
         return t;
     }
-    void recordTrial(dash::Trial const& trial){
+    void recordTrial(dash::Trial trial){
+        if(trainingMode()==2){trial.reward=m_fields->local.positive;trial.penalty=m_fields->local.negative;}
         if(!history().append(trial))log::warn("Dash Learner: could not append trial history");
     }
-    bool running(){auto f=m_fields.self();return f->experimental?f->neuro.running:f->learner.running;}
-    void abortEpisode(){auto f=m_fields.self();f->learner.abort();f->neuro.abort();}
+    bool running(){auto f=m_fields.self();return f->training==2?f->local.running:f->training==1?f->neuro.running:f->learner.running;}
+    void abortEpisode(){auto f=m_fields.self();f->learner.abort();f->neuro.abort();f->local.abort();}
     dash::Mode playerMode() {
         auto p=m_player1;
         if(!p)return dash::Mode::Cube;
@@ -139,13 +143,13 @@ class $modify(DashLearnerLayer, PlayLayer) {
     void toggleMode(){
         auto f=m_fields.self();
         if(f->armed)stopTraining("Stopped");
-        f->experimental=!f->experimental;
+        f->training=(f->training+1)%3;
         refreshHud();
     }
-    bool finishEpisode(bool success){
+    bool finishEpisode(bool success,float x){
         auto f=m_fields.self();
         dash::Score score{f->peak,f->tick,f->elapsed};
-        return f->experimental ? f->neuro.finish(score,success):f->learner.finish(score,success);
+        return f->training==2?f->local.finish(score,success,x):f->training==1?f->neuro.finish(score,success):f->learner.finish(score,success);
     }
 
     bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
@@ -171,7 +175,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         f->title=makeLabel("AI TRAINER",.31f,{8.f,panelHeight-5.f},{0.f,1.f});
         f->title->setColor({126,230,157});
         panel->addChild(f->title);
-        char const* names[]={"Run / total","Deaths / wins","Progress / best","Time / last","Inputs sent","Sensor hazard","Action / mode"};
+        char const* names[]={"Run / total","Deaths / wins","Progress / best","Time / last","Inputs sent","Sensor hazard","Action / mode","Reward / penalty"};
         for(std::size_t i=0;i<f->values.size();++i){
             float y=panelHeight-17.f-static_cast<float>(i)*10.3f;
             auto keyLabel=makeLabel(names[i],.24f,{8.f,y},{0.f,1.f});
@@ -207,6 +211,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(!f->neuroPath.empty() && !f->neuro.save(f->neuroPath)){
             log::warn("Dash Learner: could not save neuro brain");ok=false;
         }
+        if(!f->localPath.empty() && !f->local.save(f->localPath)){log::warn("Dash Learner: could not save V2 brain");ok=false;}
         return ok;
     }
 
@@ -225,7 +230,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
 
     std::string pauseStats() {
         auto f=m_fields.self();
-        return fmt::format("Mode: {}",f->experimental?"NEURO":"TIMING");
+        return fmt::format("Mode: {}",trainingLabel());
     }
 
     void refreshHud() {
@@ -233,22 +238,23 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(!f->panel)return;
         f->panel->setVisible(f->armed && !m_isPaused);
         if(!f->armed)return;
-        auto& l=f->learner;auto& n=f->neuro;bool ex=f->experimental;
-        auto title=fmt::format("S{} | {} | {}",f->slot,ex?"NEURO":"TIMING",f->message);
+        auto& l=f->learner;auto& n=f->neuro;auto& v=f->local;bool ex=f->training!=0;bool v2=f->training==2;
+        auto title=fmt::format("S{} | {} | {}",f->slot,trainingLabel(),f->message);
         f->title->setString(title.c_str());
         f->title->setScale(.29f);
         if(f->title->getContentSize().width*.29f>panelWidth-16.f)
             f->title->setScale((panelWidth-16.f)/f->title->getContentSize().width);
-        auto best=ex?n.best:l.best;auto last=ex?n.last:l.last;
+        auto best=v2?v.best:ex?n.best:l.best;auto last=v2?v.last:ex?n.last:l.last;
         auto distance=ex?(f->sense.hazardDistance>=299.f?std::string("Clear"):fmt::format("{:.0f}u",f->sense.hazardDistance)):std::string("-");
-        std::array<std::string,7> rows={
-            fmt::format("{} / {}",ex?f->neuroRun:f->timingRun,ex?n.attempts:l.attempts),
-            fmt::format("{} / {}",ex?n.deaths:l.deaths,ex?n.wins:l.wins),
+        std::array<std::string,8> rows={
+            fmt::format("{} / {}",v2?f->localRun:ex?f->neuroRun:f->timingRun,v2?v.attempts:ex?n.attempts:l.attempts),
+            fmt::format("{} / {}",v2?v.deaths:ex?n.deaths:l.deaths,v2?v.wins:ex?n.wins:l.wins),
             fmt::format("{:.1f}% / {:.1f}%",f->peak,std::max(0.f,best.percent)),
             fmt::format("{:.2f}s / {:.2f}s",f->elapsed,last.seconds),
             fmt::format("{}",f->pulses),
             distance,
-            fmt::format("{} / {}",f->held?"HOLD":"UP",dash::modeName(playerMode()))
+            fmt::format("{} / {}",v2?dash::actionName(v.action):f->held?"HOLD":"UP",dash::modeName(playerMode())),
+            v2?fmt::format("+{:.1f} / -{:.1f}",v.positive,v.negative):std::string("-")
         };
         for(std::size_t i=0;i<rows.size();++i){
             auto node=f->values[i];node->setString(rows[i].c_str());node->setScale(.24f);
@@ -265,7 +271,8 @@ class $modify(DashLearnerLayer, PlayLayer) {
         f->peak=0;f->elapsed=0;f->tick=0;f->pulses=0;
         if(f->armed && eligible()){
             f->origin=static_cast<dash::Tick>(m_gameState.m_currentProgress);
-            if(f->experimental){indexSensors();f->neuro.begin();++f->neuroRun;f->sense={};}
+            if(f->training==2){indexSensors();f->local.begin();++f->localRun;f->sense={};}
+            else if(f->training==1){indexSensors();f->neuro.begin();++f->neuroRun;f->sense={};}
             else {f->learner.begin();++f->timingRun;}
             f->message="TRAINING";
         }else if(f->armed){stopTraining("Unsupported mode");}
@@ -281,7 +288,14 @@ class $modify(DashLearnerLayer, PlayLayer) {
         f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
         f->elapsed=std::max(0.,static_cast<double>(m_attemptTime));
         f->peak=std::max(f->peak,static_cast<float>(getCurrentPercent()));
-        if(f->experimental){
+        if(f->training==2){
+            auto mode=playerMode();auto p=m_player1->getPosition();
+            if(mode!=f->local.current){sendButton(false);f->local.held=false;}
+            if(f->local.sampleDue(f->tick,mode))
+                f->sense=f->sensors.sample(p.x,p.y,static_cast<float>(m_player1->m_yVelocity),
+                    m_player1->m_playerSpeed,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,mode);
+            sendButton(f->local.decide(f->sense,p.x,f->tick));
+        }else if(f->training==1){
             auto mode=playerMode();
             if(mode!=f->neuro.current){
                 sendButton(false);f->neuro.held=false;f->neuro.nextDecision=f->tick;
@@ -313,9 +327,9 @@ class $modify(DashLearnerLayer, PlayLayer) {
         auto trial=candidate?captureTrial(player,object,false):dash::Trial{};
         PlayLayer::destroyPlayer(player,object);
         if(candidate && player->m_isDead && running()){
-            recordTrial(trial);
             sendButton(false);
-            bool improved=finishEpisode(false);
+            bool improved=finishEpisode(false,trial.x);
+            recordTrial(trial);
             f->message=improved?"NEW BEST":"RETRYING";
             persist();refreshHud();
         }
@@ -326,8 +340,8 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(f->ready && running()){
             f->peak=100;f->elapsed=std::max(0.,static_cast<double>(m_attemptTime));
             f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
-            recordTrial(captureTrial(m_player1,nullptr,true));
-            sendButton(false);finishEpisode(true);
+            auto trial=captureTrial(m_player1,nullptr,true);
+            sendButton(false);finishEpisode(true,trial.x);recordTrial(trial);
             f->armed=false;f->message="COMPLETE";persist();refreshHud();
         }
         PlayLayer::levelComplete();
@@ -368,7 +382,7 @@ class HistoryPopup : public geode::Popup {
     bool fullScale=false;
     CCNode* chart=nullptr;
     CCDrawNode* selectionDraw=nullptr;
-    CCLabelBMFont *rangeLabel=nullptr,*detail1=nullptr,*detail2=nullptr,*detail3=nullptr,*zoomLabel=nullptr;
+    CCLabelBMFont *rangeLabel=nullptr,*detail1=nullptr,*detail2=nullptr,*detail3=nullptr,*detail4=nullptr,*zoomLabel=nullptr;
     CCMenu* controls=nullptr;
     static ccColor4F color(dash::Outcome t){
         switch(t){
@@ -392,13 +406,14 @@ class HistoryPopup : public geode::Popup {
     }
     std::size_t pages()const{return std::max<std::size_t>(1,(data.size()+pageSize-1)/pageSize);}
     void detail(){
-        if(data.empty()){detail1->setString("No recorded attempts yet.");detail2->setString("Train to record deaths and wins.");detail3->setString("Earlier versions did not log individual deaths.");return;}
+        if(data.empty()){detail1->setString("No recorded attempts yet.");detail2->setString("Train to record deaths and wins.");detail3->setString("Earlier versions did not log individual deaths.");if(detail4)detail4->setString("");return;}
         auto const& t=data[selected];
         auto id=t.objectId<0?std::string("-"):std::to_string(t.objectId);
         detail1->setString(fmt::format("#{} | {:.2f}% | {} | Object {}",t.attempt,t.percent,dash::outcomeName(t.outcome),id).c_str());
         auto c=color(t.outcome);detail1->setColor({static_cast<GLubyte>(c.r*255),static_cast<GLubyte>(c.g*255),static_cast<GLubyte>(c.b*255)});
         detail2->setString(fmt::format("{} | {} | {} | {} inputs | {:.2f}s",dash::modeName(t.mode),t.held?"HOLD":"RELEASE",t.grounded?"Ground":"Air",t.inputs,t.seconds).c_str());
         detail3->setString(fmt::format("X {:.0f} | Y {:.0f} | VY {:.2f} | Gravity {}",t.x,t.y,t.velocity,t.flipped?"Up":"Down").c_str());
+        if(detail4)detail4->setString(fmt::format("Reward +{:.1f} | Penalty -{:.1f}",t.reward,t.penalty).c_str());
         for(auto label:{detail1,detail2,detail3}){
             auto width=label->getContentSize().width;
             float available=label==detail2?250.f:310.f;
@@ -460,9 +475,9 @@ class HistoryPopup : public geode::Popup {
     void onPrev(CCObject*){if(!data.empty()&&selected>0){--selected;page=selected/pageSize;redraw();}}
     void onNext(CCObject*){if(!data.empty()&&selected+1<data.size()){++selected;page=selected/pageSize;redraw();}}
     void onZoom(CCObject*){fullScale=!fullScale;redraw();}
-    bool init(std::vector<dash::Trial> const& trials,bool neuro,unsigned slot){
+    bool init(std::vector<dash::Trial> const& trials,unsigned training,unsigned slot){
         if(!Popup::init(W,H))return false;
-        setTitle(fmt::format("S{} - {} history",slot,neuro?"Neuro":"Timing"));
+        setTitle(fmt::format("S{} - {} history",slot,training==2?"V2":training==1?"Neuro":"Timing"));
         data=trials;if(!data.empty()){selected=data.size()-1;page=selected/pageSize;}
         auto base=CCLayerColor::create({21,25,31,255},W-20.f,H-46.f);base->setPosition({10.f,10.f});m_mainLayer->addChild(base,0);
         auto add=[&](char const* txt,float x,float y,float scale){auto n=makeLabel(txt,scale,{x,y},{.5f,.5f});m_mainLayer->addChild(n,3);return n;};
@@ -473,7 +488,7 @@ class HistoryPopup : public geode::Popup {
         legend("Hazard",53,dash::Outcome::Hazard);legend("Solid",124,dash::Outcome::Solid);
         legend("Other",195,dash::Outcome::Other);legend("Win",248,dash::Outcome::Complete);
         rangeLabel=add("",170.f,60.f,.26f);
-        detail1=add("",170.f,46.f,.30f);detail2=add("",170.f,34.f,.28f);detail3=add("",170.f,22.f,.28f);
+        detail1=add("",170.f,46.f,.30f);detail2=add("",170.f,34.f,.28f);detail3=add("",170.f,22.f,.28f);if(training==2)detail4=add("",170.f,12.f,.25f);
         controls=CCMenu::create();controls->setPosition({0,0});m_mainLayer->addChild(controls,4);
         button("<<",30.f,60.f,32.f,menu_selector(HistoryPopup::onPrevPage));
         button(">>",310.f,60.f,32.f,menu_selector(HistoryPopup::onNextPage));
@@ -483,15 +498,15 @@ class HistoryPopup : public geode::Popup {
         redraw();return true;
     }
 public:
-    static HistoryPopup* create(std::vector<dash::Trial> const& trials,bool neuro,unsigned slot){
+    static HistoryPopup* create(std::vector<dash::Trial> const& trials,unsigned training,unsigned slot){
         auto p=new HistoryPopup;
-        if(p->init(trials,neuro,slot)){p->autorelease();return p;}
+        if(p->init(trials,training,slot)){p->autorelease();return p;}
         delete p;return nullptr;
     }
 };
 
 class SessionsPopup : public geode::Popup {
-    std::array<CCLabelBMFont*,dash::sessionCount> names{},neuroStats{},timingStats{};
+    std::array<CCLabelBMFont*,dash::sessionCount> names{},neuroStats{},timingStats{},localStats{};
     CCLabelBMFont* status=nullptr;
     std::function<void()> changed;
     DashLearnerLayer* layer(){return activeLayer?static_cast<DashLearnerLayer*>(activeLayer):nullptr;}
@@ -502,14 +517,15 @@ class SessionsPopup : public geode::Popup {
         auto l=layer();if(!l||!l->canTrain())return;
         for(unsigned i=0;i<dash::sessionCount;++i){
             auto s=l->summary(i+1);bool active=s.slot==l->currentSlot();
-            auto name=fmt::format("S{} {}",s.slot,active?"ACTIVE":s.slot==1?"Original":(!s.timingAttempts&&!s.neuroAttempts?"Empty":"Saved"));
+            auto name=fmt::format("S{} {}",s.slot,active?"ACTIVE":s.slot==1?"Original":(!s.timingAttempts&&!s.neuroAttempts&&!s.localAttempts?"Empty":"Saved"));
             if(!s.valid)name=fmt::format("S{} ERROR",s.slot);
             names[i]->setString(name.c_str());
             names[i]->setColor(active?ccColor3B{125,245,142}:s.valid?ccColor3B{240,240,240}:ccColor3B{255,110,110});
             neuroStats[i]->setString(s.valid?stats(s.neuroAttempts,s.neuroBest).c_str():"Cannot read");
             timingStats[i]->setString(s.valid?stats(s.timingAttempts,s.timingBest).c_str():"Cannot read");
-            for(auto n:{neuroStats[i],timingStats[i]}){
-                auto w=n->getContentSize().width;n->setScale(w>0?std::min(.28f,96.f/w):.28f);
+            localStats[i]->setString(s.valid?stats(s.localAttempts,s.localBest).c_str():"Error");
+            for(auto n:{neuroStats[i],timingStats[i],localStats[i]}){
+                auto w=n->getContentSize().width;n->setScale(w>0?std::min(.25f,73.f/w):.28f);
             }
         }
     }
@@ -533,14 +549,15 @@ class SessionsPopup : public geode::Popup {
         auto panel=CCLayerColor::create({21,25,31,255},320.f,195.f);
         panel->setPosition({10.f,10.f});m_mainLayer->addChild(panel);
         auto header=[&](char const* text,float x){auto n=makeLabel(text,.28f,{x,197.f},{.5f,.5f});m_mainLayer->addChild(n,1);};
-        header("Session",68.f);header("Neuro: tries / best",165.f);header("Timing: tries / best",272.f);
+        header("Session",52.f);header("Neuro V2",133.f);header("Neuro V1",213.f);header("Timing",285.f);
         auto menu=CCMenu::create();menu->setPosition({0.f,0.f});m_mainLayer->addChild(menu,2);
         for(unsigned i=0;i<dash::sessionCount;++i){
             auto art=CCNode::create();art->setContentSize({309.f,24.f});
             auto row=CCLayerColor::create({37,42,49,255},309.f,24.f);art->addChild(row);
-            names[i]=makeLabel("",.29f,{10.f,12.f},{0.f,.5f});art->addChild(names[i]);
-            neuroStats[i]=makeLabel("",.28f,{149.5f,12.f},{.5f,.5f});art->addChild(neuroStats[i]);
-            timingStats[i]=makeLabel("",.28f,{256.5f,12.f},{.5f,.5f});art->addChild(timingStats[i]);
+            names[i]=makeLabel("",.26f,{8.f,12.f},{0.f,.5f});art->addChild(names[i]);
+            localStats[i]=makeLabel("",.25f,{117.5f,12.f},{.5f,.5f});art->addChild(localStats[i]);
+            neuroStats[i]=makeLabel("",.25f,{197.5f,12.f},{.5f,.5f});art->addChild(neuroStats[i]);
+            timingStats[i]=makeLabel("",.25f,{269.5f,12.f},{.5f,.5f});art->addChild(timingStats[i]);
             auto item=CCMenuItemSpriteExtra::create(art,this,menu_selector(SessionsPopup::onSelect));
             item->setPosition({170.f,180.f-i*25.f});item->setTag(static_cast<int>(i+1));menu->addChild(item);
         }
@@ -581,10 +598,10 @@ class $modify(DashLearnerPause, PauseLayer) {
         auto f=m_fields.self();
         auto layer=activeLayer ? static_cast<DashLearnerLayer*>(activeLayer):nullptr;
         bool armed=layer && layer->canTrain() && layer->isArmed();
-        bool ex=!layer || layer->isExperimental();
+        bool ex=!layer || layer->trainingMode()!=0;
         auto button=roundButton("AI",f->aiText,menu_selector(DashLearnerPause::onAI),armed);
         button->setID("dash-learner-button"_spr);
-        auto mode=roundButton(ex?"N":"T",f->modeText,menu_selector(DashLearnerPause::onMode),ex);
+        auto mode=roundButton(layer?layer->modeButton():"V2",f->modeText,menu_selector(DashLearnerPause::onMode),ex);
         mode->setID("dash-learner-mode"_spr);
         auto graph=roundButton("G",f->graphText,menu_selector(DashLearnerPause::onGraph),false);
         graph->setID("dash-learner-graph"_spr);
@@ -616,14 +633,14 @@ class $modify(DashLearnerPause, PauseLayer) {
         if(!layer||!layer->canTrain()){
             FLAlertLayer::create("Dash Learner","Open a local classic level to view its training history.","OK")->show();return;
         }
-        if(auto popup=HistoryPopup::create(layer->history().trials,layer->isExperimental(),layer->currentSlot()))popup->show();
+        if(auto popup=HistoryPopup::create(layer->history().trials,layer->trainingMode(),layer->currentSlot()))popup->show();
     }
     void onMode(CCObject*) {
         auto f=m_fields.self();
         auto layer=activeLayer ? static_cast<DashLearnerLayer*>(activeLayer):nullptr;
         if(!layer || !layer->canTrain())return;
-        layer->toggleMode();bool ex=layer->isExperimental();
-        if(f->modeText){f->modeText->setString(ex?"N":"T");f->modeText->setColor(ex?ccColor3B{125,245,142}:ccColor3B{240,240,240});}
+        layer->toggleMode();bool ex=layer->trainingMode()!=0;
+        if(f->modeText){f->modeText->setString(layer->modeButton());f->modeText->setColor(ex?ccColor3B{125,245,142}:ccColor3B{240,240,240});}
         if(f->aiText)f->aiText->setColor({240,240,240});
     }
 
