@@ -97,18 +97,18 @@ struct Genome {
     float decision(Sense const& s)const{
         auto k=static_cast<std::size_t>(s.mode);
         auto& a=s.input;
-        float near=std::max(a[0],a[3]);
+        float obstacleProximity=std::max(a[0],a[3]);
         float prior=0;
         switch(s.mode){
             case Mode::Cube:case Mode::Robot:
                 // Grounded jump when a close collision enters the forward lane.
-                prior=6.f*(near-.70f)+(a[10]>.5f?0.f:-2.f);
+                prior=6.f*(obstacleProximity-.70f)+(a[10]>.5f?0.f:-2.f);
                 break;
             case Mode::Ball:case Mode::Spider:
-                prior=5.f*(near-.79f)+(a[10]>.5f?0.f:-2.f);
+                prior=5.f*(obstacleProximity-.79f)+(a[10]>.5f?0.f:-2.f);
                 break;
             case Mode::Ufo:
-                prior=4.f*(near-.68f)+1.4f*(a[6]-a[7])-.7f*a[8];
+                prior=4.f*(obstacleProximity-.68f)+1.4f*(a[6]-a[7])-.7f*a[8];
                 break;
             case Mode::Ship:case Mode::Wave:case Mode::Swing:
                 // Relative vertical clearance and motion; never replay click times.
