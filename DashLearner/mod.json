@@ -3,7 +3,7 @@
   "gd": {"win": "2.2081"},
   "id": "ccoil.dashlearner",
   "name": "Dash Learner",
-  "version": "v0.3.1",
+  "version": "v0.4.0",
   "developer": "C_Coil",
-  "description": "Local cube level evolutionary training and native attempt statistics."
+  "description": "Experimental sensor-based neuroevolution and timing training for local classic levels."
 }

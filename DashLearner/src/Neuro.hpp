@@ -1,0 +1,204 @@
+#pragma once
+#include "Learner.hpp"
+#include <array>
+#include <limits>
+
+namespace dash {
+constexpr std::size_t channels=18, hidden=10, modes=8;
+enum class Mode:std::size_t {Cube,Ship,Ball,Ufo,Wave,Robot,Spider,Swing};
+inline char const* modeName(Mode m){
+    constexpr char const* names[]={"Cube","Ship","Ball","UFO","Wave","Robot","Spider","Swing"};
+    return names[static_cast<std::size_t>(m)];
+}
+struct Rect {
+    float left,right,bottom,top;
+    bool hazard;
+};
+struct Sense {
+    std::array<float,channels> input{};
+    Mode mode=Mode::Cube;
+    float hazardDistance=300.f,solidDistance=300.f;
+};
+// Static level geometry index. Query cost depends on nearby objects, not total level size.
+class SensorMap {
+    std::vector<Rect> objects;
+    float maxWidth=0;
+public:
+    void set(std::vector<Rect> data) {
+        objects=std::move(data);maxWidth=0;
+        std::erase_if(objects,[](auto r){return !std::isfinite(r.left)||!std::isfinite(r.right)||
+            !std::isfinite(r.top)||!std::isfinite(r.bottom)||r.right<r.left||r.top<r.bottom;});
+        for(auto const& r:objects)maxWidth=std::max(maxWidth,r.right-r.left);
+        std::sort(objects.begin(),objects.end(),[](auto a,auto b){return a.left<b.left;});
+    }
+    std::size_t size()const{return objects.size();}
+    Sense sample(float x,float y,float vertical,float speed,bool grounded,bool flipped,bool held,Mode mode) const {
+        Sense s;s.mode=mode;
+        // Distances in world units, with gravity-oriented three-lane obstacle proximity.
+        // Input order: hazard near/mid/high, solid near/mid/high, floor, ceiling,
+        // vertical velocity, speed, ground, gravity, held, hazard width, hazard height,
+        // nearest obstacle delta-Y, player height, signed direction.
+        std::array<float,3> h{240,240,240},b{240,240,240};
+        float floor=180,ceiling=180,closest=300,width=0,height=0,dy=0;
+        auto lo=std::lower_bound(objects.begin(),objects.end(),x-maxWidth-15.f,[](auto r,float a){return r.left<a;});
+        for(auto it=lo;it!=objects.end()&&it->left<=x+260.f;++it){
+            auto r=*it;if(r.right<x-12)continue;
+            float dist=std::max(0.f,r.left-x-10.f);
+            float bottom=flipped?y-r.top:r.bottom-y, top=flipped?y-r.bottom:r.top-y;
+            if(r.left<x+75 && r.right>x-10){
+                if(top<=-9)floor=std::min(floor,std::max(0.f,-top-10.f));
+                if(bottom>=9)ceiling=std::min(ceiling,std::max(0.f,bottom-10.f));
+            }
+            // Low floor surfaces are boundaries, not hazards in the player's lane.
+            if(!r.hazard && top<=-10.f)continue;
+            for(int lane=0;lane<3;++lane){
+                constexpr float lower[]={-16.f,17.f,48.f};
+                constexpr float upper[]={17.f,48.f,100.f};
+                if(bottom<upper[lane]&&top>lower[lane]){
+                    auto& v=r.hazard?h[lane]:b[lane];v=std::min(v,dist);
+                }
+            }
+            if(bottom<18.f&&top>-16.f){
+                if(r.hazard)s.hazardDistance=std::min(s.hazardDistance,dist);
+                else s.solidDistance=std::min(s.solidDistance,dist);
+                if(dist<closest){closest=dist;width=r.right-r.left;height=r.top-r.bottom;dy=(bottom+top)*.5f;}
+            }
+        }
+        auto proximity=[](float d,float max){return 1.f-std::clamp(d/max,0.f,1.f);};
+        for(int i=0;i<3;++i){s.input[i]=proximity(h[i],240);s.input[i+3]=proximity(b[i],240);}
+        s.input[6]=proximity(floor,180);s.input[7]=proximity(ceiling,180);
+        s.input[8]=std::clamp((flipped?-vertical:vertical)/20.f,-1.f,1.f);
+        s.input[9]=std::clamp(speed/3.f,-1.f,1.f);
+        s.input[10]=grounded?1.f:0.f;s.input[11]=flipped?1.f:0.f;
+        s.input[12]=held?1.f:0.f;s.input[13]=std::clamp(width/120.f,0.f,1.f);
+        s.input[14]=std::clamp(height/120.f,0.f,1.f);s.input[15]=std::clamp(dy/100.f,-1.f,1.f);
+        s.input[16]=std::clamp(y/600.f,-1.f,1.f);s.input[17]=speed>=0?1.f:-1.f;
+        return s;
+    }
+};
+
+struct Network {
+    std::array<float,hidden*(channels+1)+hidden+1> weights{};
+    // Learn nonlinear residual over a transparent sensor-based starting policy.
+    float output(Sense const& s)const{
+        float v=weights.back(); constexpr std::size_t offset=hidden*(channels+1);
+        for(std::size_t j=0;j<hidden;++j){
+            float h=weights[j*(channels+1)+channels];
+            for(std::size_t i=0;i<channels;++i)h+=weights[j*(channels+1)+i]*s.input[i];
+            v+=std::tanh(h)*weights[offset+j];
+        }
+        return v;
+    }
+};
+struct Genome {
+    std::array<Network,modes> brain{};
+    std::array<float,modes> bias{};
+    std::array<float,modes> releaseBias{};
+    float decision(Sense const& s)const{
+        auto k=static_cast<std::size_t>(s.mode);
+        auto& a=s.input;
+        float near=std::max(a[0],a[3]);
+        float prior=0;
+        switch(s.mode){
+            case Mode::Cube:case Mode::Robot:
+                // Grounded jump when a close collision enters the forward lane.
+                prior=6.f*(near-.70f)+(a[10]>.5f?0.f:-2.f);
+                break;
+            case Mode::Ball:case Mode::Spider:
+                prior=5.f*(near-.79f)+(a[10]>.5f?0.f:-2.f);
+                break;
+            case Mode::Ufo:
+                prior=4.f*(near-.68f)+1.4f*(a[6]-a[7])-.7f*a[8];
+                break;
+            case Mode::Ship:case Mode::Wave:case Mode::Swing:
+                // Relative vertical clearance and motion; never replay click times.
+                prior=2.7f*(a[6]-a[7])-.9f*a[8]+1.2f*(a[0]-a[1])-.15f;
+                break;
+        }
+        return prior+bias[k]+brain[k].output(s)+(a[12]>.5f?releaseBias[k]:0.f);
+    }
+};
+class NeuroLearner {
+    std::mt19937 rng;
+    std::normal_distribution<float> gaussian{0.f,1.f};
+    float noise(float s){return gaussian(rng)*s;}
+public:
+    Genome bestGenome,candidate;
+    Score best,last;
+    std::uint64_t attempts=0,deaths=0,wins=0,improvements=0,stale=0;
+    Mode frontier=Mode::Cube, current=Mode::Cube;
+    bool running=false, held=false;
+    float lastOutput=0.f;
+    Tick nextDecision=0;
+    std::uint64_t decisions=0;
+    explicit NeuroLearner(std::uint32_t seed=std::random_device{}()):rng(seed){
+        for(auto& net:bestGenome.brain)for(auto& w:net.weights)w=noise(.08f);
+    }
+    void begin(){
+        ++attempts;running=true;held=false;nextDecision=0;decisions=0;candidate=bestGenome;current=Mode::Cube;
+        if(attempts==1)return; // First attempt evaluates the sensor prior.
+        std::size_t mode=static_cast<std::size_t>(frontier);
+        float strength=stale>80?.65f:stale>25?.30f:.12f;
+        if(attempts%11==0)strength*=2.2f;
+        // Mutate actual policy weights and thresholds, mostly the mode at the last failure.
+        for(auto& w:candidate.brain[mode].weights)
+            if((rng()%4)==0)w=std::clamp(w+noise(strength),-5.f,5.f);
+        candidate.bias[mode]=std::clamp(candidate.bias[mode]+noise(strength*.7f),-3.f,3.f);
+        candidate.releaseBias[mode]=std::clamp(candidate.releaseBias[mode]+noise(strength*.7f),-3.f,3.f);
+        if(stale>120&&attempts%9==0){
+            // Plateau escape: re-seed a subset rather than slightly perturb everything forever.
+            for(auto& w:candidate.brain[mode].weights)if(rng()%3==0)w=noise(.5f);
+            candidate.bias[mode]=noise(.6f);
+        }
+    }
+    bool decide(Sense const& s,Tick tick){
+        current=s.mode;
+        if(tick<nextDecision)return held;
+        ++decisions;lastOutput=candidate.decision(s);
+        nextDecision=tick+4; // Up to ~60 decisions per second at 240 game ticks.
+        bool next=lastOutput>0.f;
+        // For tap-based modes allow a press to be delivered before re-evaluation.
+        bool tap=s.mode==Mode::Cube||s.mode==Mode::Ball||s.mode==Mode::Spider||s.mode==Mode::Ufo;
+        if(next&&!held&&tap)nextDecision=tick+8;
+        if(!next&&held&&tap)nextDecision=tick+4;
+        held=next;return held;
+    }
+    bool finish(Score s,bool won){
+        if(!running)return false;
+        running=false;held=false;last=s;frontier=current;
+        if(won){++wins;s.percent=100.f;}else ++deaths;
+        bool better=s.percent>best.percent+.0001f ||
+          (std::abs(s.percent-best.percent)<=.0001f && s.tick>best.tick);
+        if(better||won){best=s;bestGenome=candidate;++improvements;stale=0;return true;}
+        ++stale;return false;
+    }
+    void abort(){running=false;held=false;}
+    bool save(std::filesystem::path const& path)const{
+        auto tmp=path;tmp+=".tmp";
+        std::error_code ec;std::filesystem::create_directories(path.parent_path(),ec);
+        std::ofstream out(tmp,std::ios::trunc);if(!out)return false;
+        out.precision(10);out<<"DASHNEURO1\n"<<best.percent<<' '<<best.tick<<' '<<best.seconds<<' '<<attempts<<' '<<deaths<<' '<<wins<<' '<<improvements<<' '<<stale<<' '<<static_cast<std::size_t>(frontier)<<'\n';
+        for(std::size_t m=0;m<modes;++m){
+            out<<bestGenome.bias[m]<<' '<<bestGenome.releaseBias[m]<<' ';
+            for(float v:bestGenome.brain[m].weights)out<<v<<' ';
+            out<<'\n';
+        }
+        out.close();if(!out)return false;
+        auto backup=path;backup+=".bak";std::filesystem::remove(backup,ec);ec.clear();
+        bool exists=std::filesystem::exists(path,ec);ec.clear();
+        if(exists){std::filesystem::rename(path,backup,ec);if(ec)return false;}
+        std::filesystem::rename(tmp,path,ec);
+        if(ec){if(exists){std::error_code restore;std::filesystem::rename(backup,path,restore);}return false;}
+        std::filesystem::remove(backup,ec);return true;
+    }
+    bool load(std::filesystem::path const& path){
+        std::ifstream in(path);std::string magic;Score s;Genome g;std::uint64_t a,d,w,i,t;std::size_t m;
+        if(!(in>>magic>>s.percent>>s.tick>>s.seconds>>a>>d>>w>>i>>t>>m)||magic!="DASHNEURO1"||m>=modes||!std::isfinite(s.percent)||s.percent < -1||s.percent>100||s.tick<0||!std::isfinite(s.seconds)||s.seconds<0)return false;
+        for(std::size_t k=0;k<modes;++k){
+            if(!(in>>g.bias[k]>>g.releaseBias[k])||!std::isfinite(g.bias[k])||!std::isfinite(g.releaseBias[k]))return false;
+            for(auto& v:g.brain[k].weights)if(!(in>>v)||!std::isfinite(v)||std::abs(v)>6.f)return false;
+        }
+        best=s;bestGenome=g;attempts=a;deaths=d;wins=w;improvements=i;stale=t;frontier=static_cast<Mode>(m);return true;
+    }
+};
+}
