@@ -43,7 +43,7 @@ struct Prediction{
     std::vector<PPoint> path,rejected;
 };
 class CubePlanner{
-    static constexpr int stride=5,horizon=110,beamWidth=16,segments=horizon/stride;
+    static constexpr int stride=2,horizon=110,beamWidth=16,segments=horizon/stride;
     struct State{
         float x=0,y=0,v=0,cost=0;
         bool ground=false,held=false,first=false;
@@ -153,7 +153,7 @@ public:
         if(planning&&!wasPlanning){LocalLearner::abort();running=true;nextDecision=tick;}
         positive=percent;
         if(!planning)return LocalLearner::decide(s,x,tick,percent);
-        if(planTick<0||tick-planTick>=5){
+        if(planTick<0||tick-planTick>=2){
             auto model=physics;planTick=tick;++planned;
             visible=map.nearby(x,50,std::max(230.f,model.speed*115.f+30.f));
             float nextX=1e9f;unsigned kind=0;
