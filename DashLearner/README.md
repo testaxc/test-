@@ -1,4 +1,4 @@
-# Dash Learner v0.6.0 — Geode source
+# Dash Learner v0.6.1 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -37,3 +37,9 @@ V2 earns one point for each new percentage point reached in a run (not for each 
 ## V3 predictive learner and Visuals (V)
 V3 calibrates horizontal speed, gravity and jump velocity from observed cube movement, searches hold/release paths up to 110 game progress ticks ahead and replans every two ticks. It treats static solid tops as landing surfaces and sides/undersides as collisions. Repeated deaths adjust approximate hazard margins and test alternate physics estimates. Normal-gravity cube only; other modes fall back to the independent V2 controller. This is a bounded approximate planner, not a full physics replay or neural network. Static rectangular geometry does not fully model slopes, moving objects, orbs, portals, or exact triangular hitboxes.
 Toggle V in the pause menu, select V3, and start AI training. The overlay uses world units: red hazard rectangles and dangerous faces, blue solid labels, green landable tops and surviving planned path, orange partial plan, red predicted failure, muted blue alternate surviving path. The motion estimates and observed jump/missed counts are shown above the cube. V3 has new separate save files and recorded history. The overlay and player-layer alignment require live testing.
+
+## 0.6.1 manual teaching / pause inspector
+- H (human) in the lower-left pause menu enables manual teaching and disables automatic input. Resume from the current position or restart and play normally. Press, hold and release jump as usual. At death, pause, restart, or completion, the mod saves examples at least 40 game units behind the farthest point you reached (or all examples on completion), avoiding the immediate fatal tail.
+- H again stops teaching; AI restarts V3. Matching demonstrated position, height, vertical velocity, mode, and gravity can supply the action instead of the planner. A DEMO label identifies this. This is local imitation memory, not general neural-network training; unobserved states still use V3.
+- V enables the overlay. Pause freezes the last snapshot, and View hides pause controls and the pause backdrop (if it is a color layer); Back restores them. The overlay is parented to the PlayLayer once and uses the player's parent world transform converted back to the overlay's coordinates; persistent line pools avoid repeatedly clearing the draw buffer. Labels are culled to reduce overlap. Visual alignment and native hooks still require actual game testing.
+- Demonstrations use independent .teach files per V3 session and do not change earlier timing, neuro or V2 files.

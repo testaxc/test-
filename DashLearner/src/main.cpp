@@ -53,8 +53,18 @@ class $modify(DashLearnerLayer, PlayLayer) {
         CCLabelBMFont* title=nullptr;
         std::array<CCLabelBMFont*,8> values{};
         std::filesystem::path savePath, neuroPath, localPath,predictPath;
-        bool visuals=false;
-        CCDrawNode* visualNode=nullptr;
+        bool visuals=false, teaching=false,manualHeld=false,demonstrating=false;
+        float teachReached=0;
+        struct VisualSnapshot {
+            bool valid=false,planning=false,held=false,manual=false,demo=false;
+            CCPoint pos{};
+            dash::Prediction prediction;
+            dash::PhysicsEstimate physics;
+            std::vector<dash::Rect> rects;
+        } snapshot;
+        bool frozenVisual=false;
+        CCNode* visualNode=nullptr;
+        std::vector<CCLayerColor*> visualLines;
         std::array<CCLabelBMFont*,12> visualLabels{};
         CCLabelBMFont* brainLabel=nullptr;
         ~Fields(){if(visualNode)visualNode->release();}
@@ -79,7 +89,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
     }
     void applySession(unsigned slot,dash::SessionData&& loaded){
         auto f=m_fields.self();auto paths=f->sessions.paths(slot);
-        f->slot=slot;f->savePath=paths.timing;f->neuroPath=paths.neuro;f->localPath=paths.local;f->predictPath=paths.predict;
+        f->snapshot={};f->frozenVisual=false;f->slot=slot;f->savePath=paths.timing;f->neuroPath=paths.neuro;f->localPath=paths.local;f->predictPath=paths.predict;
         f->learner=std::move(loaded.timing);f->neuro=std::move(loaded.neuro);f->local=std::move(loaded.local);f->predict=std::move(loaded.predict);
         f->timingHistory=std::move(loaded.timingHistory);f->neuroHistory=std::move(loaded.neuroHistory);f->localHistory=std::move(loaded.localHistory);f->predictHistory=std::move(loaded.predictHistory);
         f->timingRun=0;f->neuroRun=0;f->localRun=0;f->predictRun=0;f->peak=0;f->elapsed=0;f->tick=0;f->pulses=0;f->sense={};
@@ -91,6 +101,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         // Load target before changing current paths; never overwrite a malformed save.
         dash::SessionData loaded;
         if(!loaded.load(f->sessions.paths(slot)))return false;
+        if(f->teaching)stopTeaching();
         f->armed=false;abortEpisode();sendButton(false);f->message="Stopped";
         if(!persist()||!f->sessions.select(slot)){refreshHud();return false;}
         applySession(slot,std::move(loaded));f->message="Loaded";refreshHud();return true;
@@ -149,6 +160,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
     }
     void toggleMode(){
         auto f=m_fields.self();
+        if(f->teaching)stopTeaching();
         if(f->armed)stopTraining("Stopped");
         f->training=(f->training+1)%4;
         refreshHud();
@@ -232,6 +244,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
     bool armTraining() {
         auto f=m_fields.self();
         if(!canTrain())return false;
+        if(f->teaching)stopTeaching();
         f->armed=true;f->message="Restarting";f->pulses=0;
         refreshHud();return true;
     }
@@ -244,10 +257,10 @@ class $modify(DashLearnerLayer, PlayLayer) {
     void refreshHud() {
         auto f=m_fields.self();
         if(!f->panel)return;
-        f->panel->setVisible(f->armed && !m_isPaused);
-        if(!f->armed)return;
+        f->panel->setVisible((f->armed||f->teaching) && !m_isPaused);
+        if(!f->armed&&!f->teaching)return;
         auto& l=f->learner;auto& n=f->neuro;auto& v=f->training==3?static_cast<dash::LocalLearner&>(f->predict):f->local;bool ex=f->training!=0;bool v2=f->training>=2;
-        auto title=fmt::format("S{} | {} | {}",f->slot,trainingLabel(),f->message);
+        auto title=f->teaching?fmt::format("S{} | TEACH | {} learned",f->slot,f->predict.teacher.size()):fmt::format("S{} | {} | {}",f->slot,trainingLabel(),f->message);
         f->title->setString(title.c_str());
         f->title->setScale(.29f);
         if(f->title->getContentSize().width*.29f>panelWidth-16.f)
@@ -261,9 +274,10 @@ class $modify(DashLearnerLayer, PlayLayer) {
             fmt::format("{:.2f}s / {:.2f}s",f->elapsed,last.seconds),
             fmt::format("{}",f->pulses),
             distance,
-            fmt::format("{} / {}",f->training==3&&f->predict.planning?(f->held?"PLAN HOLD":"PLAN UP"):v2?dash::actionName(v.action):f->held?"HOLD":"UP",dash::modeName(playerMode())),
+            fmt::format("{} / {}",f->teaching?(f->manualHeld?"MANUAL HOLD":"MANUAL UP"):f->demonstrating?(f->held?"DEMO HOLD":"DEMO UP"):f->training==3&&f->predict.planning?(f->held?"PLAN HOLD":"PLAN UP"):v2?dash::actionName(v.action):f->held?"HOLD":"UP",dash::modeName(playerMode())),
             v2?fmt::format("+{:.1f} / -{:.1f}",v.positive,v.negative):std::string("-")
         };
+        if(f->teaching){rows[0]=fmt::format("{} saved",f->predict.teacher.size());rows[1]="-";rows[7]=fmt::format("{} queued",f->predict.teacher.queued());}
         for(std::size_t i=0;i<rows.size();++i){
             auto node=f->values[i];node->setString(rows[i].c_str());node->setScale(.24f);
             auto width=node->getContentSize().width*.24f;
@@ -271,13 +285,52 @@ class $modify(DashLearnerLayer, PlayLayer) {
         }
     }
 
+    bool isTeaching(){return m_fields->teaching;}
+    dash::Example manualState(bool held){
+        auto p=m_player1->getPosition();
+        return {p.x,p.y,static_cast<float>(m_player1->m_yVelocity),playerMode(),m_player1->m_isOnGround,m_player1->m_isUpsideDown,held};
+    }
+    void commitTeaching(bool complete=false){
+        auto f=m_fields.self();
+        if(!f->teaching)return;
+        auto accepted=f->predict.teacher.commit(f->teachReached,complete);
+        if(accepted&&!persist())log::warn("Dash Learner: could not persist demonstration");
+        f->manualHeld=false;
+    }
+    void beginTeachingSegment(){
+        auto f=m_fields.self();
+        f->predict.teacher.clearPending();f->manualHeld=false;f->demonstrating=false;
+        f->predict.physics.reset();f->predict.prediction={};f->predict.planning=false;
+        f->teachReached=m_player1?m_player1->getPositionX():0.f;
+        f->origin=static_cast<dash::Tick>(m_gameState.m_currentProgress);
+        indexSensors();
+    }
+    bool toggleTeaching(){
+        auto f=m_fields.self();if(!canTrain())return false;
+        if(f->teaching){stopTeaching();return false;}
+        if(f->armed)stopTraining("Stopped");
+        f->training=3;f->teaching=true;f->armed=false;f->pulses=0;
+        beginTeachingSegment();f->message="MANUAL TEACH";refreshHud();return true;
+    }
+    void stopTeaching(){
+        auto f=m_fields.self();if(!f->teaching)return;
+        commitTeaching();f->teaching=false;f->manualHeld=false;persist();refreshHud();
+    }
+    void manualInput(bool down,int button){
+        auto f=m_fields.self();
+        if(!f->ready||!f->teaching||m_isPaused||!m_player1||m_player1->m_isDead||button!=static_cast<int>(PlayerButton::Jump))return;
+        if(down&&!f->manualHeld)++f->pulses;
+        f->manualHeld=down;
+        auto e=manualState(down);f->teachReached=std::max(f->teachReached,e.x);f->predict.teacher.observe(e);
+    }
     void resetLevel() {
         auto f=m_fields.self();
-        if(f->ready){sendButton(false);abortEpisode();}
+        if(f->ready){if(f->teaching)commitTeaching();sendButton(false);abortEpisode();f->frozenVisual=false;f->snapshot={};f->demonstrating=false;}
         PlayLayer::resetLevel();
         if(!f->ready)return;
         f->peak=0;f->elapsed=0;f->tick=0;f->pulses=0;
-        if(f->armed && eligible()){
+        if(f->teaching&&eligible()){beginTeachingSegment();f->message="MANUAL TEACH";}
+        else if(f->armed && eligible()){
             f->origin=static_cast<dash::Tick>(m_gameState.m_currentProgress);
             if(f->training==3){indexSensors();f->predict.begin();++f->predictRun;f->sense={};}
             else if(f->training==2){indexSensors();f->local.begin();++f->localRun;f->sense={};}
@@ -291,7 +344,20 @@ class $modify(DashLearnerLayer, PlayLayer) {
     // Called immediately before the game's physics command-processing step.
     void drivePhysics(float dt) {
         auto f=m_fields.self();
-        if(!f->ready || !f->armed || !running() || dt<=0 || m_isPaused)return;
+        if(!f->ready||dt<=0||m_isPaused)return;
+        if(f->teaching){
+            if(!eligible()||m_gameState.m_isDualMode){stopTeaching();return;}
+            if(!m_player1||m_player1->m_isDead)return;
+            auto e=manualState(f->manualHeld);f->teachReached=std::max(f->teachReached,e.x);
+            f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
+            f->elapsed=std::max(0.,static_cast<double>(m_attemptTime));f->peak=std::max(f->peak,static_cast<float>(getCurrentPercent()));
+            f->predict.teacher.observe(e);
+            f->sense=f->sensors.sample(e.x,e.y,e.vy,m_player1->m_playerSpeed,e.ground,e.flipped,e.held,e.mode);
+            if(e.mode==dash::Mode::Cube&&!e.flipped)f->predict.physics.observe(e.x,e.y,e.ground,e.held,f->tick);
+
+            return;
+        }
+        if(!f->armed||!running())return;
         if(!eligible() || m_gameState.m_isDualMode){stopTraining("Unsupported mode");return;}
         if(!m_player1 || m_player1->m_isDead){sendButton(false);return;}
         f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
@@ -300,7 +366,16 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(f->training==3){
             auto mode=playerMode();auto p=m_player1->getPosition();
             f->sense=f->sensors.sample(p.x,p.y,static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,mode);
-            sendButton(f->predict.drive(f->sensors,f->sense,p.x,p.y,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,f->tick,f->peak));
+            auto decision=f->predict.drive(f->sensors,f->sense,p.x,p.y,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,f->tick,f->peak);
+            auto advised=f->predict.teacher.advise(manualState(f->held));
+            f->demonstrating=advised.has_value();
+            if(advised){
+                decision=*advised;
+                auto& pred=f->predict.prediction;
+                if(pred.valid&&pred.held!=decision){std::swap(pred.path,pred.rejected);std::swap(pred.safeTicks,pred.rejectedTicks);pred.held=decision;}
+                f->predict.held=decision;
+            }
+            sendButton(decision);
         }else if(f->training==2){
             auto mode=playerMode();auto p=m_player1->getPosition();
             if(mode!=f->local.current){sendButton(false);f->local.held=false;}
@@ -323,60 +398,105 @@ class $modify(DashLearnerLayer, PlayLayer) {
     }
 
     bool showVisuals(){return m_fields->visuals;}
-    void toggleVisuals(){m_fields->visuals=!m_fields->visuals;updateVisuals();}
+    bool hasVisualSnapshot(){return m_fields->snapshot.valid;}
+    void toggleVisuals(){setVisuals(!m_fields->visuals);}
+    void setVisuals(bool enabled){m_fields->visuals=enabled;updateVisuals();}
+    void captureVisualSnapshot(){
+        auto f=m_fields.self();if(!m_player1||f->training!=3)return;
+        auto& snap=f->snapshot;auto& v=f->predict;
+        snap.valid=true;snap.pos=m_player1->getPosition();snap.held=f->teaching?f->manualHeld:f->held;
+        snap.manual=f->teaching;snap.demo=f->demonstrating;snap.planning=v.planning&&!f->teaching;
+        snap.physics=v.physics;snap.prediction=f->teaching?dash::Prediction{}:v.prediction;
+        // Re-query at the current position: do not use a stale plan's culling window.
+        if(!f->sensors.size())indexSensors();
+        snap.rects=f->sensors.nearby(snap.pos.x,70,440);
+    }
     void updateVisuals(){
         auto f=m_fields.self();
-        if(!f->visuals||!f->armed||m_isPaused||!m_player1||f->training!=3){
-            if(f->visualNode)f->visualNode->setVisible(false);
-            return;
+        if(!f->visuals||f->training!=3||!m_player1||(!f->armed&&!f->teaching&&!f->frozenVisual)){
+            if(f->visualNode)f->visualNode->setVisible(false);return;
         }
+        if(!f->frozenVisual)captureVisualSnapshot();
+        if(!f->snapshot.valid)return;
         auto playerParent=m_player1->getParent();if(!playerParent)return;
         if(!f->visualNode){
-            f->visualNode=CCDrawNode::create();f->visualNode->retain();
+            // Stable root above gameplay. No reparent, no draw-buffer clears.
+            f->visualNode=CCNode::create();f->visualNode->retain();
+            this->addChild(f->visualNode,1000);
             for(auto& label:f->visualLabels){
-                label=makeLabel("",.34f,{0,0},{.5f,0});f->visualNode->addChild(label);
+                label=makeLabel("",.24f,{0,0},{.5f,0});f->visualNode->addChild(label,2);
             }
-            f->brainLabel=makeLabel("",.31f,{0,0},{0,0});f->visualNode->addChild(f->brainLabel);
+            f->brainLabel=makeLabel("",.27f,{0,0},{.5f,0});f->visualNode->addChild(f->brainLabel,3);
         }
-        auto draw=f->visualNode;
-        if(draw->getParent()!=playerParent){draw->removeFromParent();playerParent->addChild(draw,100);}
-        draw->setVisible(true);draw->clear();
-        for(auto label:f->visualLabels)label->setVisible(false);
-        auto pos=m_player1->getPosition();auto& v=f->predict;
-        ccColor4F red{1.f,.22f,.24f,.9f},blue{.18f,.55f,1.f,.9f},green{.2f,1.f,.45f,.95f};
-        auto line=[&](float x,float y,float x2,float y2,ccColor4F c,float w=1.f){draw->drawSegment({x,y},{x2,y2},w,c);};
-        unsigned i=0;
-        for(auto const& r:v.visible){
-            if(r.right<pos.x-60||r.left>pos.x+400||r.top<pos.y-130||r.bottom>pos.y+160)continue;
-            auto c=r.hazard?red:blue;
+        f->visualNode->setVisible(true);
+        auto const& v=f->snapshot;auto pos=v.pos;
+        // Game geometry is expressed in the player parent's level coordinates.
+        // Convert through the actual camera hierarchy, then to the stable root.
+        auto project=[&](float x,float y){
+            return this->convertToNodeSpace(playerParent->convertToWorldSpace({x,y}));
+        };
+        auto screen=CCDirector::sharedDirector()->getWinSize();
+        unsigned used=0;
+        auto line=[&](float x,float y,float x2,float y2,ccColor3B c,float w=1.1f){
+            auto a=project(x,y),b=project(x2,y2);
+            if(!std::isfinite(a.x)||!std::isfinite(a.y)||!std::isfinite(b.x)||!std::isfinite(b.y))return;
+            if((a.x<-15&&b.x<-15)||(a.x>screen.width+15&&b.x>screen.width+15)||(a.y<-15&&b.y<-15)||(a.y>screen.height+15&&b.y>screen.height+15))return;
+            float dx=b.x-a.x,dy=b.y-a.y,len=std::hypot(dx,dy);if(len<.05f||len>10000.f)return;
+            if(used>=f->visualLines.size()){
+                auto n=CCLayerColor::create({255,255,255,230},1.f,1.f);
+                n->ignoreAnchorPointForPosition(false);n->setAnchorPoint({0,.5f});f->visualNode->addChild(n,1);f->visualLines.push_back(n);
+            }
+            auto n=f->visualLines[used++];n->setPosition(a);n->setScaleX(len);n->setScaleY(w);
+            n->setRotation(-std::atan2(dy,dx)*57.2957795f);n->setColor(c);n->setVisible(true);
+        };
+        ccColor3B red{255,78,78},blue{77,164,255},green{58,255,125};
+        unsigned labels=0,rectCount=0;std::vector<CCPoint> usedLabels;
+        for(auto const& r:v.rects){
+            if(rectCount>=30)break;
+            if(r.right<pos.x-70||r.left>pos.x+440||r.top<pos.y-155||r.bottom>pos.y+180)continue;
+            auto a=project(r.left,r.bottom),b=project(r.right,r.top);
+            if(std::max(a.x,b.x)<-8||std::min(a.x,b.x)>screen.width+8||std::max(a.y,b.y)<-8||std::min(a.y,b.y)>screen.height+8)continue;
+            ++rectCount;
             line(r.left,r.bottom,r.right,r.bottom,red);
             line(r.left,r.bottom,r.left,r.top,red);line(r.right,r.bottom,r.right,r.top,red);
-            line(r.left,r.top,r.right,r.top,r.hazard?red:green,1.4f);
-            if(!r.hazard){line(r.left+2,r.bottom,r.left+2,r.top,c,.6f);line(r.right-2,r.bottom,r.right-2,r.top,c,.6f);}
-            if(i<f->visualLabels.size()){
-                auto label=f->visualLabels[i++];label->setVisible(true);
-                label->setPosition({(r.left+r.right)*.5f,r.top+4});
-                label->setColor(r.hazard?ccColor3B{255,90,90}:ccColor3B{95,170,255});
-                auto text=r.right<pos.x?fmt::format("{} CLEARED",r.hazard?"Hazard":"Solid"):fmt::format("{} {:.0f}u",r.hazard?"Hazard":"Solid",std::max(0.f,r.left-pos.x));
-                label->setString(text.c_str());
+            line(r.left,r.top,r.right,r.top,r.hazard?red:green,1.7f);
+            if(!r.hazard){line(r.left+1.7f,r.bottom,r.left+1.7f,r.top,blue,.8f);line(r.right-1.7f,r.bottom,r.right-1.7f,r.top,blue,.8f);}
+            auto q=project((r.left+r.right)*.5f,r.top);q.y+=3;
+            if(labels<f->visualLabels.size()&&q.x>22&&q.x<screen.width-22&&q.y>0&&q.y<screen.height-12){
+                bool overlap=false;for(auto pt:usedLabels)if(std::abs(q.x-pt.x)<56&&std::abs(q.y-pt.y)<13){overlap=true;break;}
+                if(!overlap){
+                    usedLabels.push_back(q);auto label=f->visualLabels[labels++];label->setVisible(true);label->setPosition(q);
+                    label->setColor(r.hazard?red:blue);
+                    label->setString((r.right<pos.x?fmt::format("{} clear",r.hazard?"Hazard":"Solid"):fmt::format("{} {:.0f}u",r.hazard?"Hazard":"Solid",std::max(0.f,r.left-pos.x))).c_str());
+                }
             }
         }
-        auto path=[&](std::vector<dash::PPoint> const& points,ccColor4F c){
-            for(unsigned j=1;j<points.size();++j)line(points[j-1].x,points[j-1].y,points[j].x,points[j].y,c,1.3f);
-            if(points.size()>1)draw->drawDot({points.back().x,points.back().y},2.6f,c);
+        auto path=[&](std::vector<dash::PPoint> const& points,ccColor3B c){
+            // Keep the original vertices, subsample the display only.
+            for(std::size_t j=0;j+1<points.size();){auto k=std::min(j+3,points.size()-1);line(points[j].x,points[j].y,points[k].x,points[k].y,c,1.6f);j=k;}
+            if(points.size()>1){auto p=points.back();line(p.x-2,p.y-2,p.x+2,p.y+2,c,1.6f);line(p.x-2,p.y+2,p.x+2,p.y-2,c,1.6f);}
         };
         if(v.prediction.valid){
-            path(v.prediction.rejected,v.prediction.rejectedTicks>=110?ccColor4F{.4f,.7f,1.f,.45f}:ccColor4F{1.f,.3f,.25f,.55f});
-            path(v.prediction.path,v.prediction.safeTicks>=110?green:ccColor4F{1.f,.76f,.2f,.95f});
+            path(v.prediction.rejected,v.prediction.rejectedTicks>=110?ccColor3B{95,153,220}:red);
+            path(v.prediction.path,v.prediction.safeTicks>=110?green:ccColor3B{255,185,65});
         }
-        f->brainLabel->setPosition({pos.x-25,pos.y+76});
-        f->brainLabel->setString(fmt::format("{} | {} ticks | J {:.2f} G {:.2f} | jumps {} / missed {}",v.planning?(f->held?"HOLD":"WAIT"):"V2 fallback",v.prediction.safeTicks,v.physics.jump,v.physics.gravity,v.physics.takeoffs,v.physics.missed).c_str());
+        // Never wipe geometry in bulk: only hide surplus primitives after writing.
+        for(std::size_t i=used;i<f->visualLines.size();++i)f->visualLines[i]->setVisible(false);
+        for(std::size_t i=labels;i<f->visualLabels.size();++i)f->visualLabels[i]->setVisible(false);
+        auto labelPos=project(pos.x,pos.y);labelPos.x=std::clamp(labelPos.x,100.f,std::max(100.f,screen.width-100.f));labelPos.y=std::clamp(labelPos.y+44.f,15.f,screen.height-16.f);
+        f->brainLabel->setPosition(labelPos);
+        f->brainLabel->setString(fmt::format("{} {} | {} ticks | J {:.2f} G {:.2f}",v.manual?"TEACH":v.demo?"DEMO":v.planning?"PLAN":"SENSOR",v.held?"HOLD":"UP",v.prediction.safeTicks,v.physics.jump,v.physics.gravity).c_str());
     }
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
         auto f=m_fields.self();if(!f->ready)return;
+        if(!m_isPaused){
+            if(f->frozenVisual){f->frozenVisual=false;if(f->teaching)beginTeachingSegment();}
+            if(f->visuals&&(f->armed||f->teaching))updateVisuals();
+            else if(f->visualNode)f->visualNode->setVisible(false);
+        }
         f->hudDelay+=std::max(0.f,dt);
-        if(f->hudDelay>=.10){f->hudDelay=0;refreshHud();updateVisuals();}
+        if(f->hudDelay>=.10){f->hudDelay=0;refreshHud();}
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
@@ -389,6 +509,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         }
         auto trial=candidate?captureTrial(player,object,false):dash::Trial{};
         PlayLayer::destroyPlayer(player,object);
+        if(f->teaching&&player==m_player1&&player&&player->m_isDead)commitTeaching();
         if(candidate && player->m_isDead && running()){
             sendButton(false);
             bool improved=finishEpisode(false,trial.x);
@@ -407,6 +528,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             sendButton(false);finishEpisode(true,trial.x);recordTrial(trial);
             f->armed=false;f->message="COMPLETE";persist();refreshHud();
         }
+        if(f->teaching){commitTeaching(true);f->teaching=false;}
         PlayLayer::levelComplete();
     }
 
@@ -414,7 +536,8 @@ class $modify(DashLearnerLayer, PlayLayer) {
         auto f=m_fields.self();
         if(f->ready){
             if(f->panel)f->panel->setVisible(false);
-            if(f->visualNode)f->visualNode->setVisible(false);
+            if(f->training==3){captureVisualSnapshot();f->frozenVisual=true;updateVisuals();}
+            if(f->teaching)commitTeaching();
             if(running()){
                 sendButton(false);abortEpisode();f->message="RESTART TO TRAIN";persist();
             }
@@ -424,7 +547,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
 
     void onQuit() {
         auto f=m_fields.self();
-        if(f->ready){sendButton(false);abortEpisode();persist();f->ready=false;}
+        if(f->ready){if(f->teaching)commitTeaching();sendButton(false);abortEpisode();persist();f->ready=false;}
         if(f->visualNode)f->visualNode->removeFromParent();
         if(activeLayer==this)activeLayer=nullptr;
         PlayLayer::onQuit();
@@ -432,6 +555,11 @@ class $modify(DashLearnerLayer, PlayLayer) {
 };
 
 class $modify(DashLearnerCommands, GJBaseGameLayer) {
+    void handleButton(bool down,int button,bool player1){
+        if(activeLayer&&static_cast<GJBaseGameLayer*>(activeLayer)==this)
+            static_cast<DashLearnerLayer*>(activeLayer)->manualInput(down,button);
+        GJBaseGameLayer::handleButton(down,button,player1);
+    }
     void processCommands(float dt,bool isHalfTick,bool isLastTick) {
         if(activeLayer && static_cast<GJBaseGameLayer*>(activeLayer)==this)
             static_cast<DashLearnerLayer*>(activeLayer)->drivePhysics(dt);
@@ -646,6 +774,14 @@ class $modify(DashLearnerPause, PauseLayer) {
         CCLabelBMFont* graphText=nullptr;
         CCLabelBMFont* sessionText=nullptr;
         CCLabelBMFont* visualText=nullptr;
+        CCLabelBMFont* teachText=nullptr;
+        CCLabelBMFont* inspectText=nullptr;
+        CCMenu* inspectMenu=nullptr;
+        CCMenuItemSpriteExtra* teachButton=nullptr;
+        bool inspecting=false;
+        GLubyte backgroundOpacity=255;
+        std::vector<std::pair<CCNode*,bool>> hidden;
+        ~Fields(){for(auto [node,visible]:hidden)node->release();}
     };
 
     CCMenuItemSpriteExtra* roundButton(char const* text, CCLabelBMFont*& label, SEL_MenuHandler callback, bool active){
@@ -687,6 +823,42 @@ class $modify(DashLearnerPause, PauseLayer) {
             fallback->addChild(button);mode->setPosition({0.f,-36.f});fallback->addChild(mode);graph->setPosition({0.f,-72.f});fallback->addChild(graph);sessions->setPosition({0.f,-108.f});fallback->addChild(sessions);visual->setPosition({0.f,-144.f});fallback->addChild(visual);
             this->addChild(fallback,100);
         }
+        // Separate lower-left controls avoid crowding the native side stack.
+        f->inspectMenu=CCMenu::create();f->inspectMenu->setPosition({29.f,24.f});
+        f->inspectMenu->setID("dash-learner-inspect-menu"_spr);this->addChild(f->inspectMenu,1500);
+        f->teachButton=roundButton("H",f->teachText,menu_selector(DashLearnerPause::onTeach),layer&&layer->isTeaching());
+        f->teachButton->setID("dash-learner-teach"_spr);f->inspectMenu->addChild(f->teachButton);
+        auto art=CCNode::create();art->setContentSize({53.f,25.f});auto bg=CCLayerColor::create({30,42,54,240},53.f,25.f);art->addChild(bg);
+        f->inspectText=makeLabel("View",.31f,{26.5f,12.5f},{.5f,.5f});art->addChild(f->inspectText);
+        auto inspect=CCMenuItemSpriteExtra::create(art,this,menu_selector(DashLearnerPause::onInspect));
+        inspect->setPosition({46.f,0.f});inspect->setID("dash-learner-inspect"_spr);f->inspectMenu->addChild(inspect);
+    }
+    void onTeach(CCObject*){
+        auto f=m_fields.self();auto layer=activeLayer?static_cast<DashLearnerLayer*>(activeLayer):nullptr;
+        if(!layer||!layer->canTrain()){FLAlertLayer::create("Manual teaching","Open a local classic editor level.","OK")->show();return;}
+        bool teaching=layer->toggleTeaching();
+        f->teachText->setColor(teaching?ccColor3B{125,245,142}:ccColor3B{240,240,240});
+        f->modeText->setString(layer->modeButton());f->modeText->setColor({125,245,142});
+        f->aiText->setColor({240,240,240});
+    }
+    void onInspect(CCObject*){
+        auto f=m_fields.self();auto layer=activeLayer?static_cast<DashLearnerLayer*>(activeLayer):nullptr;
+        if(!layer||!layer->canTrain())return;
+        if(f->inspecting){
+            for(auto [node,visible]:f->hidden){if(node->getParent()==this)node->setVisible(visible);node->release();}
+            f->hidden.clear();
+            if(auto bg=dynamic_cast<CCLayerColor*>(this))bg->setOpacity(f->backgroundOpacity);
+            f->teachButton->setVisible(true);f->inspectText->setString("View");f->inspecting=false;return;
+        }
+        if(!layer->hasVisualSnapshot()){FLAlertLayer::create("Inspect","Select V3, play, then pause to capture a frame.","OK")->show();return;}
+        layer->setVisuals(true);f->visualText->setColor({125,245,142});
+        if(auto bg=dynamic_cast<CCLayerColor*>(this)){f->backgroundOpacity=bg->getOpacity();bg->setOpacity(0);}
+        auto children=this->getChildren();
+        if(children)for(unsigned i=0;i<children->count();++i){
+            auto child=static_cast<CCNode*>(children->objectAtIndex(i));if(child==f->inspectMenu)continue;
+            child->retain();f->hidden.push_back({child,child->isVisible()});child->setVisible(false);
+        }
+        f->inspectMenu->setVisible(true);f->teachButton->setVisible(false);f->inspectText->setString("Back");f->inspecting=true;
     }
 
     void onVisual(CCObject*) {
@@ -701,7 +873,7 @@ class $modify(DashLearnerPause, PauseLayer) {
             FLAlertLayer::create("Dash Learner","Open a local classic level with a readable save.","OK")->show();return;
         }
         if(auto popup=SessionsPopup::create([this]{
-            auto f=m_fields.self();if(f->aiText)f->aiText->setColor({240,240,240});
+            auto f=m_fields.self();if(f->aiText)f->aiText->setColor({240,240,240});if(f->teachText)f->teachText->setColor({240,240,240});
         }))popup->show();
     }
     void onGraph(CCObject*) {
@@ -717,7 +889,7 @@ class $modify(DashLearnerPause, PauseLayer) {
         if(!layer || !layer->canTrain())return;
         layer->toggleMode();bool ex=layer->trainingMode()!=0;
         if(f->modeText){f->modeText->setString(layer->modeButton());f->modeText->setColor(ex?ccColor3B{125,245,142}:ccColor3B{240,240,240});}
-        if(f->aiText)f->aiText->setColor({240,240,240});
+        if(f->aiText)f->aiText->setColor({240,240,240});if(f->teachText)f->teachText->setColor({240,240,240});
     }
 
     void onAI(CCObject* sender) {

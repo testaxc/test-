@@ -1,5 +1,6 @@
 #pragma once
 #include "LocalLearner.hpp"
+#include "Teaching.hpp"
 #include <unordered_set>
 
 namespace dash {
@@ -133,6 +134,7 @@ class PredictLearner : public LocalLearner {
     float familyX=-100000.f;
     static unsigned pattern(Rect const& r){return (r.top-r.bottom>35?3:0)+(r.right-r.left>65?2:r.right-r.left>32?1:0);}
 public:
+    TeachingMemory teacher;
     PhysicsEstimate physics;
     Prediction prediction;
     int planned=0;
@@ -186,6 +188,7 @@ public:
     void abort(){LocalLearner::abort();physics.reset();prediction={};planning=false;}
     bool save(std::filesystem::path const& path)const{
         if(!LocalLearner::save(path))return false;
+        auto teachPath=path;teachPath+=".teach";if(!teacher.save(teachPath))return false;
         auto target=path;target+=".physics";auto tmp=target;tmp+=".tmp";auto backup=target;backup+=".bak";
         std::ofstream out(tmp,std::ios::trunc);if(!out)return false;
         out.precision(10);out<<"PREDICT1 "<<physics.speed<<' '<<physics.gravity<<' '<<physics.jump<<' '<<physics.jumpSamples<<' '<<physics.gravitySamples<<' '<<troubleX<<' '<<repeated;
@@ -198,6 +201,7 @@ public:
     }
     bool load(std::filesystem::path const& path){
         if(!LocalLearner::load(path))return false;
+        auto teachPath=path;teachPath+=".teach";if(!teacher.load(teachPath))return false;
         auto target=path;target+=".physics";std::ifstream in(target);
         if(!in)return !std::filesystem::exists(target);
         std::string magic;float v,g,j,x;unsigned js,gs,r;std::array<float,6> rs{};

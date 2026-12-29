@@ -3,7 +3,7 @@
   "gd": {"win": "2.2081"},
   "id": "ccoil.dashlearner",
   "name": "Dash Learner",
-  "version": "v0.6.0",
+  "version": "v0.6.1",
   "developer": "C_Coil",
-  "description": "Predictive cube planning and local reward learning, sensor-based neuroevolution and timing training for local classic levels."
+  "description": "Manual teaching, stable inspection and predictive cube planning, sensor-based neuroevolution and timing training for local classic levels."
 }
