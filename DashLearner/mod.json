@@ -3,7 +3,7 @@
   "gd": {"win": "2.2081"},
   "id": "ccoil.dashlearner",
   "name": "Dash Learner",
-  "version": "v0.6.3",
+  "version": "v0.6.4",
   "developer": "C_Coil",
-  "description": "Slope-aware geometry, all-mode previews, transferable action learning and new-best rewards for local classic levels."
+  "description": "Outcome-driven mistake memory, adaptive collision corrections and transferable action learning for local classic levels."
 }

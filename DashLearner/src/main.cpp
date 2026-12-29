@@ -292,6 +292,8 @@ class $modify(DashLearnerLayer, PlayLayer) {
         auto& l=f->learner;auto& n=f->neuro;auto& v=f->training==3?static_cast<dash::LocalLearner&>(f->predict):f->local;bool ex=f->training!=0;bool v2=f->training>=2;
         auto title=f->teaching?fmt::format("S{} | TEACH | {} learned",f->slot,f->predict.teacher.size()):fmt::format("S{} | {} | {}",f->slot,trainingLabel(),f->message);
         if(v2&&!f->teaching&&f->message=="TRAINING"&&v.importedCount())title=fmt::format("S{} | {} | {} shared",f->slot,trainingLabel(),v.importedCount());
+        if(f->training==3&&!f->teaching&&f->predict.mistakes.size()&&f->message=="TRAINING")
+            title=fmt::format("S{} | V3 | {} lessons / {} fixes",f->slot,f->predict.mistakes.size(),f->predict.mistakes.corrections);
         if(v2&&!f->teaching&&v.burstActive(f->tick))title=fmt::format("S{} | NEW BEST +20",f->slot);
         f->title->setColor(v2&&!f->teaching&&v.burstActive(f->tick)?ccColor3B{255,208,70}:ccColor3B{126,230,157});
         f->title->setString(title.c_str());
@@ -403,6 +405,9 @@ class $modify(DashLearnerLayer, PlayLayer) {
             f->sense=f->sensors.sample(p.x,p.y,static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,mode);
             auto decision=f->predict.drive(f->sensors,f->sense,p.x,p.y,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,f->tick,f->peak,static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed,m_player1->m_vehicleSize);
             auto advised=f->predict.teacher.advise(manualState(f->held));
+            bool grounded=m_player1->m_isOnGround,flipped=m_player1->m_isUpsideDown;
+            float nativeV=static_cast<float>(m_player1->m_yVelocity);
+            if(advised&&f->predict.avoid(f->sense,p.x,p.y,nativeV,grounded,flipped,*advised,decision))advised.reset();
             f->demonstrating=advised.has_value();
             if(advised){
                 decision=*advised;
@@ -410,8 +415,14 @@ class $modify(DashLearnerLayer, PlayLayer) {
                 if(pred.valid&&pred.held!=decision){std::swap(pred.path,pred.rejected);std::swap(pred.safeTicks,pred.rejectedTicks);pred.held=decision;}
                 f->predict.held=decision;
             }
+            if(f->predict.avoid(f->sense,p.x,p.y,nativeV,grounded,flipped,decision,!decision)){
+                decision=!decision;auto& pred=f->predict.prediction;
+                if(pred.valid&&pred.held!=decision){std::swap(pred.path,pred.rejected);std::swap(pred.safeTicks,pred.rejectedTicks);pred.held=decision;}
+                f->predict.held=decision;f->demonstrating=false;
+            }
             if(f->predict.planning||mode==dash::Mode::Wave||mode==dash::Mode::Ship)
                 f->predict.planDecision(f->sense,p.x,f->tick,decision);
+            f->predict.observeActual(f->sense,p.x,p.y,nativeV,grounded,flipped,decision,f->tick);
             sendButton(decision);
         }else if(f->training==2){
             auto mode=playerMode();auto p=m_player1->getPosition();
@@ -566,6 +577,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(f->teaching&&player==m_player1&&player&&player->m_isDead)commitTeaching();
         if(candidate && player->m_isDead && running()){
             sendButton(false);
+            if(f->training==3)f->predict.outcome(trial.x,trial.y,trial.mode,f->tick,false,static_cast<unsigned>(trial.outcome),trial.objectId);
             bool improved=finishEpisode(false,trial.x);
             recordTrial(trial);
             f->message=improved?"NEW BEST":"RETRYING";
@@ -579,7 +591,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             f->peak=100;f->elapsed=std::max(0.,static_cast<double>(m_attemptTime));
             f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
             auto trial=captureTrial(m_player1,nullptr,true);
-            sendButton(false);finishEpisode(true,trial.x);recordTrial(trial);
+            sendButton(false);if(f->training==3)f->predict.outcome(trial.x,trial.y,trial.mode,f->tick,true,3,-1);finishEpisode(true,trial.x);recordTrial(trial);
             f->armed=false;f->message="COMPLETE";persist();refreshHud();
         }
         if(f->teaching){commitTeaching(true);f->teaching=false;}

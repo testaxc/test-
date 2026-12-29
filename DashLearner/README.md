@@ -1,4 +1,4 @@
-# Dash Learner v0.6.3 — Geode source
+# Dash Learner v0.6.4 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -57,3 +57,6 @@ In S, select a session and use Clear mode (current model only) or Clear slot (al
 - V3 ship and wave search short sequences of hold/release decisions, favoring survival and clearance. Ship acceleration is refined from measured motion when input is unchanged. Other non-cube modes remain sensor-driven and have estimated visual rollouts.
 
 Teaching memory now retains independent hold/release votes from repeated successful demonstrations. Conflicting observations return control to the planner rather than blindly copying the newest session. Older DASHTEACH1 examples migrate on load; new demonstrations also train the transferable sensory model from successful prefixes.
+
+## 0.6.4 outcome-driven learning
+V3 records actual held/released decisions (including demonstrations), position, mode, grounded state, gravity, velocity and predicted survival. On a real death it stores the collision position, native object ID/type and recent causal actions; repeated identical failures increase the cost of similar decisions inside cube, ship and wave beam searches. Successful passage beyond a previous death location reduces the learned risk. When a recent prediction falsely promised survival, the planner increases its local collision safety margin. A strongly contradicted demonstration may be vetoed in favor of a viable alternative. Relative sensor-context failure evidence is imported from other levels in the same session slot, without transferring their absolute death locations. The HUD reports learned failure-state count and false-safe corrections. The new .mistakes sidecar is included in session clearing, and missing old files are accepted; older attempts do not retroactively contain these detailed decision traces. All estimates remain approximate and live performance must be tested.

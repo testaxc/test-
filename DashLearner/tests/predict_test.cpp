@@ -72,6 +72,34 @@ int main(){
     auto wavePlan=dash::FlightPlanner::plan(dash::Mode::Wave,0,45,0,.9f,false,false,1,
         {{-10,140,0,20,false},{-10,140,80,100,false}});
     assert(wavePlan.safeTicks==wavePlan.horizon);
+    // Actual repeated failures must modify the chosen route even if the model
+    // incorrectly thinks an empty-looking course can be traversed by waiting.
+    dash::MistakeMemory memory;
+    for(int attempt=0;attempt<4;++attempt){
+        memory.begin();
+        for(int i=0;i<10;++i)memory.observe(s,i*4.f,15,0,true,false,false,i*6,80);
+        memory.finish(40,15,dash::Mode::Cube,58,false,0,8);
+    }
+    assert(memory.penalty(0,15,0,dash::Mode::Cube,true,false,false)>2);
+    assert(memory.penalty(0,15,0,dash::Mode::Cube,true,false,true)==0);
+    assert(memory.corrections==4&&memory.margin(40,15,dash::Mode::Cube)>1);
+    auto adapted=planner.plan(0,15,true,false,p,{},0,&memory);
+    assert(adapted.held&&adapted.safeTicks==adapted.horizon);
+    auto priorRisk=memory.penalty(0,15,0,dash::Mode::Cube,true,false,false);
+    memory.begin();memory.observe(s,0,15,0,true,false,false,0,80);
+    memory.observe(s,70,15,0,true,false,true,120,80);
+    assert(memory.penalty(0,15,0,dash::Mode::Cube,true,false,false)<priorRisk);
+    // Actual ship decisions are learned separately from cube approaches.
+    auto flying=s;flying.mode=dash::Mode::Ship;flying.input[10]=0;
+    for(int attempt=0;attempt<4;++attempt){
+        memory.begin();memory.observe(flying,0,45,0,false,false,true,0,80);
+        memory.observe(flying,15,48,.8f,false,false,true,20,80);
+        memory.finish(20,50,dash::Mode::Ship,24,false,1,1);
+    }
+    assert(memory.penalty(0,45,0,dash::Mode::Ship,false,false,true)>2);
+    auto cleanShip=dash::FlightPlanner::plan(dash::Mode::Ship,0,45,0,.9f,false,true,1,{});
+    auto adaptedShip=dash::FlightPlanner::plan(dash::Mode::Ship,0,45,0,.9f,false,true,1,{},.075f,.055f,0,&memory);
+    assert(adaptedShip.valid&&!adaptedShip.held);
     // A new level inherits relative-state preferences, but not scores.
     auto dir=std::filesystem::temp_directory_path()/"dash-transfer-test";
     std::filesystem::remove_all(dir);
@@ -79,7 +107,12 @@ int main(){
     dash::PredictLearner teacher(1),student(2);
     teacher.begin();
     for(int i=0;i<40;++i)teacher.planDecision(s,i*10.f,i*4,true);
+    teacher.mistakes=memory;
     assert(teacher.save(a));student.importKnowledge(b);
+    assert(student.mistakes.importedSize()>0&&student.mistakes.size()==0);
+    assert(student.mistakes.generalPenalty(flying,true)>0);
+    dash::PredictLearner restored(3);assert(restored.load(a));
+    assert(restored.mistakes.corrections==memory.corrections&&restored.mistakes.size()==memory.size());
     assert(student.importedCount()>0&&student.attempts==0&&student.best.percent<0);
     assert(student.transferValue(s,dash::LocalAction::HoldShort)>0);
     auto different=s;different.mode=dash::Mode::Wave;

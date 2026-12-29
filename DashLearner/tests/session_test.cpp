@@ -26,7 +26,8 @@ int main(){
     dash::SessionData migrated;assert(migrated.load(p2));assert(migrated.predict.attempts==1&&migrated.predict.teacher.advise(e)==true);
     assert(migrated.predict.physics.jump>2.5&&migrated.predict.physics.speed>1.2);
     dash::Trial trial;trial.attempt=1;trial.percent=12;assert(migrated.predictHistory.append(trial));
-    assert(store.clear(2,3));
+    auto mistakes=p2.predict;mistakes+=".mistakes";assert(std::filesystem::exists(mistakes));
+    assert(store.clear(2,3));assert(!std::filesystem::exists(mistakes));
     dash::SessionData cleared;assert(cleared.load(p2));assert(cleared.predict.attempts==0&&cleared.predict.teacher.size()==0&&cleared.predictHistory.trials.empty());
     assert(cleared.neuro.attempts==1);
     assert(store.clear(2));assert(store.selected()==1);
