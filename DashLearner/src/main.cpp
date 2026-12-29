@@ -60,6 +60,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             CCPoint pos{};
             dash::Prediction prediction;
             dash::PhysicsEstimate physics;
+            dash::Mode mode=dash::Mode::Cube;
             std::vector<dash::Rect> rects;
         } snapshot;
         bool frozenVisual=false;
@@ -91,6 +92,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         auto f=m_fields.self();auto paths=f->sessions.paths(slot);
         f->snapshot={};f->frozenVisual=false;f->slot=slot;f->savePath=paths.timing;f->neuroPath=paths.neuro;f->localPath=paths.local;f->predictPath=paths.predict;
         f->learner=std::move(loaded.timing);f->neuro=std::move(loaded.neuro);f->local=std::move(loaded.local);f->predict=std::move(loaded.predict);
+        f->local.importKnowledge(paths.local);f->predict.importKnowledge(paths.predict);
         f->timingHistory=std::move(loaded.timingHistory);f->neuroHistory=std::move(loaded.neuroHistory);f->localHistory=std::move(loaded.localHistory);f->predictHistory=std::move(loaded.predictHistory);
         f->timingRun=0;f->neuroRun=0;f->localRun=0;f->predictRun=0;f->peak=0;f->elapsed=0;f->tick=0;f->pulses=0;f->sense={};
     }
@@ -173,7 +175,15 @@ class $modify(DashLearnerLayer, PlayLayer) {
                 bool solid=t==GameObjectType::Solid || t==GameObjectType::Slope;
                 if(!hazard && !solid)continue;
                 auto r=obj->getObjectRect();
-                objects.push_back({r.origin.x,r.origin.x+r.size.width,r.origin.y,r.origin.y+r.size.height,hazard});
+                dash::Rect shape{r.origin.x,r.origin.x+r.size.width,r.origin.y,r.origin.y+r.size.height,hazard};
+                if(t==GameObjectType::Slope&&r.size.width>.01f){
+                    shape.slope=true;shape.floorSlope=!obj->slopeFloorTop();
+                    shape.leftY=std::clamp(obj->slopeYPos(shape.left),shape.bottom,shape.top);
+                    shape.rightY=std::clamp(obj->slopeYPos(shape.right),shape.bottom,shape.top);
+                    if(!std::isfinite(shape.leftY)||!std::isfinite(shape.rightY)||std::abs(shape.leftY-shape.rightY)<r.size.height*.5f)
+                        shape.slope=false;
+                }
+                objects.push_back(shape);
             }
         }
         m_fields->sensors.set(std::move(objects));
@@ -214,7 +224,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         f->title=makeLabel("AI TRAINER",.31f,{8.f,panelHeight-5.f},{0.f,1.f});
         f->title->setColor({126,230,157});
         panel->addChild(f->title);
-        char const* names[]={"Run / total","Deaths / wins","Progress / best","Time / last","Inputs sent","Sensor hazard","Action / mode","Reward / penalty"};
+        char const* names[]={"Run / total","Deaths / wins","Progress / best","Time / last","Inputs sent","Obstacle","Action / mode","Reward / penalty"};
         for(std::size_t i=0;i<f->values.size();++i){
             float y=panelHeight-17.f-static_cast<float>(i)*10.3f;
             auto keyLabel=makeLabel(names[i],.24f,{8.f,y},{0.f,1.f});
@@ -281,12 +291,15 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(!f->armed&&!f->teaching)return;
         auto& l=f->learner;auto& n=f->neuro;auto& v=f->training==3?static_cast<dash::LocalLearner&>(f->predict):f->local;bool ex=f->training!=0;bool v2=f->training>=2;
         auto title=f->teaching?fmt::format("S{} | TEACH | {} learned",f->slot,f->predict.teacher.size()):fmt::format("S{} | {} | {}",f->slot,trainingLabel(),f->message);
+        if(v2&&!f->teaching&&f->message=="TRAINING"&&v.importedCount())title=fmt::format("S{} | {} | {} shared",f->slot,trainingLabel(),v.importedCount());
+        if(v2&&!f->teaching&&v.burstActive(f->tick))title=fmt::format("S{} | NEW BEST +20",f->slot);
+        f->title->setColor(v2&&!f->teaching&&v.burstActive(f->tick)?ccColor3B{255,208,70}:ccColor3B{126,230,157});
         f->title->setString(title.c_str());
         f->title->setScale(.29f);
         if(f->title->getContentSize().width*.29f>panelWidth-16.f)
             f->title->setScale((panelWidth-16.f)/f->title->getContentSize().width);
         auto best=v2?v.best:ex?n.best:l.best;auto last=v2?v.last:ex?n.last:l.last;
-        auto distance=ex?(f->sense.hazardDistance>=299.f?std::string("Clear"):fmt::format("{:.0f}u",f->sense.hazardDistance)):std::string("-");
+        auto distance=ex?(std::min(f->sense.hazardDistance,f->sense.solidDistance)>=299.f?std::string("Clear"):fmt::format("{:.0f}u",std::min(f->sense.hazardDistance,f->sense.solidDistance))):std::string("-");
         std::array<std::string,8> rows={
             fmt::format("{} / {}",f->training==3?f->predictRun:v2?f->localRun:ex?f->neuroRun:f->timingRun,v2?v.attempts:ex?n.attempts:l.attempts),
             fmt::format("{} / {}",v2?v.deaths:ex?n.deaths:l.deaths,v2?v.wins:ex?n.wins:l.wins),
@@ -386,7 +399,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(f->training==3){
             auto mode=playerMode();auto p=m_player1->getPosition();
             f->sense=f->sensors.sample(p.x,p.y,static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,mode);
-            auto decision=f->predict.drive(f->sensors,f->sense,p.x,p.y,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,f->tick,f->peak,static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed);
+            auto decision=f->predict.drive(f->sensors,f->sense,p.x,p.y,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,f->tick,f->peak,static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed,m_player1->m_vehicleSize);
             auto advised=f->predict.teacher.advise(manualState(f->held));
             f->demonstrating=advised.has_value();
             if(advised){
@@ -395,6 +408,8 @@ class $modify(DashLearnerLayer, PlayLayer) {
                 if(pred.valid&&pred.held!=decision){std::swap(pred.path,pred.rejected);std::swap(pred.safeTicks,pred.rejectedTicks);pred.held=decision;}
                 f->predict.held=decision;
             }
+            if(f->predict.planning||mode==dash::Mode::Wave||mode==dash::Mode::Ship)
+                f->predict.planDecision(f->sense,p.x,f->tick,decision);
             sendButton(decision);
         }else if(f->training==2){
             auto mode=playerMode();auto p=m_player1->getPosition();
@@ -425,11 +440,18 @@ class $modify(DashLearnerLayer, PlayLayer) {
         auto f=m_fields.self();if(!m_player1||f->training!=3)return;
         auto& snap=f->snapshot;auto& v=f->predict;
         snap.valid=true;snap.pos=m_player1->getPosition();snap.held=f->teaching?f->manualHeld:f->held;
-        snap.manual=f->teaching;snap.demo=f->demonstrating;snap.planning=v.planning&&!f->teaching;
+        snap.manual=f->teaching;snap.demo=f->demonstrating;snap.planning=(v.planning||playerMode()==dash::Mode::Wave||playerMode()==dash::Mode::Ship)&&!f->teaching;
         snap.physics=v.physics;snap.prediction=f->teaching?dash::Prediction{}:v.prediction;
         // Re-query at the current position: do not use a stale plan's culling window.
         if(!f->sensors.size())indexSensors();
         snap.rects=f->sensors.nearby(snap.pos.x,70,440);
+        snap.mode=playerMode();
+        if(!snap.planning||!snap.prediction.valid){
+            snap.prediction=dash::ModeTrajectory::preview(snap.mode,snap.pos.x,snap.pos.y,
+                static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed,
+                m_player1->m_isOnGround,m_player1->m_isUpsideDown,snap.held,
+                m_player1->m_vehicleSize,snap.rects);
+        }
     }
     void updateVisuals(){
         auto f=m_fields.self();
@@ -477,17 +499,23 @@ class $modify(DashLearnerLayer, PlayLayer) {
             auto a=project(r.left,r.bottom),b=project(r.right,r.top);
             if(std::max(a.x,b.x)<-8||std::min(a.x,b.x)>screen.width+8||std::max(a.y,b.y)<-8||std::min(a.y,b.y)>screen.height+8)continue;
             ++rectCount;
-            line(r.left,r.bottom,r.right,r.bottom,red);
-            line(r.left,r.bottom,r.left,r.top,red);line(r.right,r.bottom,r.right,r.top,red);
-            line(r.left,r.top,r.right,r.top,r.hazard?red:green,1.7f);
-            if(!r.hazard){line(r.left+1.7f,r.bottom,r.left+1.7f,r.top,blue,.8f);line(r.right-1.7f,r.bottom,r.right-1.7f,r.top,blue,.8f);}
+            if(r.slope){
+                float base=r.floorSlope?r.bottom:r.top;
+                line(r.left,r.leftY,r.right,r.rightY,red,1.8f);
+                line(r.left,base,r.right,base,red);
+                line(r.left,base,r.left,r.leftY,red);line(r.right,base,r.right,r.rightY,red);
+            }else{
+                line(r.left,r.bottom,r.right,r.bottom,red);
+                line(r.left,r.bottom,r.left,r.top,red);line(r.right,r.bottom,r.right,r.top,red);
+                line(r.left,r.top,r.right,r.top,red,1.7f);
+            }
             auto q=project((r.left+r.right)*.5f,r.top);q.y+=3;
             if(labels<f->visualLabels.size()&&q.x>22&&q.x<screen.width-22&&q.y>0&&q.y<screen.height-12){
                 bool overlap=false;for(auto pt:usedLabels)if(std::abs(q.x-pt.x)<56&&std::abs(q.y-pt.y)<13){overlap=true;break;}
                 if(!overlap){
                     usedLabels.push_back(q);auto label=f->visualLabels[labels++];label->setVisible(true);label->setPosition(q);
-                    label->setColor(r.hazard?red:blue);
-                    label->setString((r.right<pos.x?fmt::format("{} clear",r.hazard?"Hazard":"Solid"):fmt::format("{} {:.0f}u",r.hazard?"Hazard":"Solid",std::max(0.f,r.left-pos.x))).c_str());
+                    label->setColor(red);
+                    label->setString((r.right<pos.x?fmt::format("{} clear",r.hazard?"Hazard":r.slope?"Slope":"Solid"):fmt::format("{} {:.0f}u",r.hazard?"Hazard":r.slope?"Slope":"Solid",std::max(0.f,r.left-pos.x))).c_str());
                 }
             }
         }
@@ -500,15 +528,16 @@ class $modify(DashLearnerLayer, PlayLayer) {
             // Cyan dotted line: immediate, unobstructed ballistic flight.
             auto const& arc=v.prediction.ballistic;
             for(std::size_t j=0;j+1<arc.size();j+=3){auto a=arc[j],b=arc[std::min(j+1,arc.size()-1)];line(a.x,a.y,b.x,b.y,{75,220,255},1.3f);}
-            path(v.prediction.rejected,v.prediction.rejectedTicks>=dash::CubePlanner::horizonTicks?ccColor3B{95,153,220}:red);
-            path(v.prediction.path,v.prediction.safeTicks>=dash::CubePlanner::horizonTicks?green:ccColor3B{255,185,65});
+            path(v.prediction.rejected,v.prediction.rejectedTicks>=v.prediction.horizon?ccColor3B{95,153,220}:red);
+            path(v.prediction.path,v.prediction.safeTicks>=v.prediction.horizon?green:red);
         }
         // Never wipe geometry in bulk: only hide surplus primitives after writing.
         for(std::size_t i=used;i<f->visualLines.size();++i)f->visualLines[i]->setVisible(false);
         for(std::size_t i=labels;i<f->visualLabels.size();++i)f->visualLabels[i]->setVisible(false);
         auto labelPos=project(pos.x,pos.y);labelPos.x=std::clamp(labelPos.x,100.f,std::max(100.f,screen.width-100.f));labelPos.y=std::clamp(labelPos.y+44.f,15.f,screen.height-16.f);
         f->brainLabel->setPosition(labelPos);
-        f->brainLabel->setString(fmt::format("{} {} | {}t | H {:.0f}u W {:.0f}u | J {:.2f} G {:.3f}",v.manual?"TEACH":v.demo?"DEMO":v.planning?"PLAN":"SENSOR",v.held?"HOLD":"UP",v.prediction.safeTicks,v.physics.jump*v.physics.jump/(2*v.physics.gravity),2*v.physics.jump/v.physics.gravity*v.physics.speed,v.physics.jump,v.physics.gravity).c_str());
+        if(v.prediction.approximate)f->brainLabel->setString(fmt::format("{} {} | {} {}t / {} {}t",dash::modeName(v.mode),v.planning?"PLAN EST":"EST",v.held?"HOLD":"UP",v.prediction.safeTicks,v.held?"UP":"HOLD",v.prediction.rejectedTicks).c_str());
+        else f->brainLabel->setString(fmt::format("{} {} | {}t | H {:.0f}u W {:.0f}u | J {:.2f} G {:.3f}",v.manual?"TEACH":v.demo?"DEMO":v.planning?"PLAN":"SENSOR",v.held?"HOLD":"UP",v.prediction.safeTicks,v.physics.jump*v.physics.jump/(2*v.physics.gravity),2*v.physics.jump/v.physics.gravity*v.physics.speed,v.physics.jump,v.physics.gravity).c_str());
     }
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);

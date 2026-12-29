@@ -3,7 +3,7 @@
   "gd": {"win": "2.2081"},
   "id": "ccoil.dashlearner",
   "name": "Dash Learner",
-  "version": "v0.6.2",
+  "version": "v0.6.3",
   "developer": "C_Coil",
-  "description": "Normalized cube physics, manual teaching and session reset, sensor-based neuroevolution and timing training for local classic levels."
+  "description": "Slope-aware geometry, all-mode previews, transferable action learning and new-best rewards for local classic levels."
 }

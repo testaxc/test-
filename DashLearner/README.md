@@ -1,4 +1,4 @@
-# Dash Learner v0.6.2 — Geode source
+# Dash Learner v0.6.3 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -47,3 +47,11 @@ Toggle V in the pause menu, select V3, and start AI training. The overlay uses w
 ## 0.6.2 physics normalization and reset controls
 The native progress counter advances two increments per full physics step and one per half step. The new planner uses world units per 1/240 second and converts native Vels to those units. A standard normal-speed cube starts with approximately 66–67 units of jump rise and 123 units travel; observed velocity and position refine the model within plausible normal-cube bounds. Internal speed settings select a baseline for each speed portal. Old PREDICT1 calibration is discarded automatically while V3 attempts, recorded history, and teaching demonstrations remain. Cyan dotted curve is the unobstructed jump, separate from collision-tested selected and alternative trajectories. This is still approximate normal-gravity cube physics, not exact handling of mini cube, unusual gravity or moving objects.
 In S, select a session and use Clear mode (current model only) or Clear slot (all four models, history, demonstrations and calibration). Press again to confirm. Files are moved to the local cleared-training recovery folder; other slots are unaffected. Training stops before clearing.
+
+## 0.6.3 slope geometry, transfer and record burst
+- Static slope surfaces are queried from the native object, with occupied triangular geometry rather than the whole bounding rectangle. Upright cube planner can ride floor slopes; wave lookahead compares held/released trajectories against triangles. Rotated/moving/custom interactions remain approximate.
+- Red outlines and labels indicate dangerous solid surfaces, hazards and slopes. V3 visuals show hold/release estimates in every mode including teaching; non-cube previews are approximate short constant-input projections, not native collision replays. Green/blue show no predicted collision within the preview, red marks a predicted collision.
+- V2 and V3 keep independent per-level local brains and separate relative-state action tables. Matching tables from other levels in the same slot/model are imported when entering a level or selecting a slot. No positions or click times are transferred. Positive evidence requires surviving another 45 units; terminal failure is negatively credited. V3 cube only uses shared knowledge to break equally safe planning choices. Old data remains valid, but transferable knowledge begins accumulating with this version. Clear removes this level's contribution, not other levels' knowledge.
+- A new progress record (over the prior best by 0.05 percentage points) grants +20 once per run. The HUD briefly highlights the boost for 0.6 seconds; normal progress rewards and escalating death penalty remain. Timing and Neuro V1 fitness are unchanged.
+
+- V3 ship and wave search short sequences of hold/release decisions, favoring survival and clearance. Ship acceleration is refined from measured motion when input is unchanged. Other non-cube modes remain sensor-driven and have estimated visual rollouts.

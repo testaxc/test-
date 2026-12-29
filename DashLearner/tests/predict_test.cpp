@@ -55,5 +55,35 @@ int main(){
         }
     }
     assert(x>600&&jumps>=3);
+    // Triangle is solid only on the occupied side of its diagonal.
+    dash::Rect floor{0,30,0,30,false,true,true,0,30};
+    dash::Rect ceiling{0,30,0,30,false,true,false,0,30};
+    assert(!floor.overlaps(5,25,2,2)&&floor.overlaps(25,5,2,2));
+    assert(ceiling.overlaps(5,25,2,2)&&!ceiling.overlaps(25,5,2,2));
+    auto wave=dash::ModeTrajectory::preview(dash::Mode::Wave,0,20,0,.9f,false,false,true,1,{});
+    assert(wave.valid&&wave.approximate&&wave.path.back().y>20&&wave.rejected.back().y<20);
+    for(unsigned m=0;m<dash::modes;++m){
+        auto preview=dash::ModeTrajectory::preview(static_cast<dash::Mode>(m),0,50,0,.9f,false,false,false,1,{});
+        assert(preview.valid&&!preview.path.empty()&&!preview.rejected.empty());
+    }
+    auto ship=dash::FlightPlanner::plan(dash::Mode::Ship,0,45,0,.9f,false,false,1,
+        {{-10,140,0,20,false},{-10,140,80,100,false}});
+    assert(ship.valid&&ship.safeTicks==ship.horizon);
+    auto wavePlan=dash::FlightPlanner::plan(dash::Mode::Wave,0,45,0,.9f,false,false,1,
+        {{-10,140,0,20,false},{-10,140,80,100,false}});
+    assert(wavePlan.safeTicks==wavePlan.horizon);
+    // A new level inherits relative-state preferences, but not scores.
+    auto dir=std::filesystem::temp_directory_path()/"dash-transfer-test";
+    std::filesystem::remove_all(dir);
+    auto a=dir/"level-aaaaaaaaaaaaaaaa-predict1.brain",b=dir/"level-bbbbbbbbbbbbbbbb-predict1.brain";
+    dash::PredictLearner teacher(1),student(2);
+    teacher.begin();
+    for(int i=0;i<40;++i)teacher.planDecision(s,i*10.f,i*4,true);
+    assert(teacher.save(a));student.importKnowledge(b);
+    assert(student.importedCount()>0&&student.attempts==0&&student.best.percent<0);
+    assert(student.transferValue(s,dash::LocalAction::HoldShort)>0);
+    auto different=s;different.mode=dash::Mode::Wave;
+    assert(student.transferValue(different,dash::LocalAction::HoldShort)==0);
+    std::filesystem::remove_all(dir);
     std::cout<<"Normal jump height "<<empty.jumpHeight<<"u range "<<empty.jumpRange<<"u; synthetic course passed with "<<jumps<<" jumps\n";
 }

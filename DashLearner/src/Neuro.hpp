@@ -13,6 +13,17 @@ inline char const* modeName(Mode m){
 struct Rect {
     float left,right,bottom,top;
     bool hazard;
+    bool slope=false, floorSlope=true;
+    float leftY=0,rightY=0;
+    float surface(float x)const{
+        return leftY+(rightY-leftY)*std::clamp((x-left)/std::max(.001f,right-left),0.f,1.f);
+    }
+    float low(float a,float b)const{return slope&&!floorSlope?std::min(surface(a),surface(b)):bottom;}
+    float high(float a,float b)const{return slope&&floorSlope?std::max(surface(a),surface(b)):top;}
+    bool overlaps(float x,float y,float hx,float hy)const{
+        float a=std::max(left,x-hx),b=std::min(right,x+hx);
+        return a<b&&y+hy>low(a,b)&&y-hy<high(a,b);
+    }
 };
 struct Sense {
     std::array<float,channels> input{};
@@ -50,7 +61,10 @@ public:
         for(auto it=lo;it!=objects.end()&&it->left<=x+260.f;++it){
             auto r=*it;if(r.right<x-12)continue;
             float dist=std::max(0.f,r.left-x-10.f);
-            float bottom=flipped?y-r.top:r.bottom-y, top=flipped?y-r.bottom:r.top-y;
+            float probe=std::clamp(x+10.f,r.left,r.right);
+            float edge=std::clamp(probe+14.f,r.left,r.right);
+            float low=r.low(probe,edge),high=r.high(probe,edge);
+            float bottom=flipped?y-high:low-y, top=flipped?y-low:high-y;
             if(r.left<x+75 && r.right>x-10){
                 if(top<=-9)floor=std::min(floor,std::max(0.f,-top-10.f));
                 if(bottom>=9)ceiling=std::min(ceiling,std::max(0.f,bottom-10.f));

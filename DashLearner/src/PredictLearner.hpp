@@ -68,7 +68,8 @@ struct PhysicsEstimate{
     }
 };
 struct Prediction{
-    bool held=false,valid=false;
+    bool held=false,valid=false,approximate=false;
+    int horizon=180;
     int safeTicks=0,rejectedTicks=0;
     std::vector<PPoint> path,rejected,ballistic;
     float jumpHeight=0,jumpRange=0;
@@ -83,17 +84,24 @@ class CubePlanner{
         unsigned count=1;
     };
     static bool step(State& s,bool down,PhysicsEstimate const& p,std::vector<Rect> const& rects,float padding){
-        float oldY=s.y;constexpr float half=12.f,bodyHalf=15.f;
+        float oldY=s.y,oldX=s.x;bool wasGround=s.ground, jumped=down&&s.ground;constexpr float half=12.f,bodyHalf=15.f;
         if(down&&s.ground){s.v=p.jump;s.ground=false;s.cost+=.85f;}
         s.x+=p.speed;s.y+=s.v;s.v=std::max(-3.75f,s.v-p.gravity);
         s.ground=false;
         // A surface can support the cube only when approached from above.
         float landing=p.hasFloor?p.floor:-1e8f;
-        if(s.v<=0){
-            for(auto const& r:rects)if(!r.hazard&&s.x+half>r.left&&s.x-half<r.right&&
+        Rect const* support=nullptr;
+        if(s.v<=0||wasGround&&!jumped){
+            for(auto const& r:rects)if(!r.hazard&&!r.slope&&s.x+half>r.left&&s.x-half<r.right&&
                 oldY-bodyHalf>=r.top-1.4f&&s.y-bodyHalf<=r.top)
                 landing=std::max(landing,r.top+bodyHalf);
             if(s.y<=landing&&oldY>=landing-2.f){s.y=landing;s.v=0;s.ground=true;}
+            for(auto const& r:rects)if(r.slope&&r.floorSlope&&!r.hazard&&s.x>=r.left&&s.x<=r.right){
+                float before=r.surface(oldX)+bodyHalf,after=r.surface(s.x)+bodyHalf;
+                if(oldY>=before-3.f&&s.y<=after+1.f&&(!jumped)){
+                    s.y=after;s.v=0;s.ground=true;support=&r;
+                }
+            }
         }
         for(auto const& r:rects){
             if(r.hazard){
@@ -106,8 +114,7 @@ class CubePlanner{
                 }
             }else{
                 // Touching the top is allowed; an overlapping side or underside is fatal.
-                if(s.x+half-1>r.left&&s.x-half+1<r.right&&
-                    s.y+half-1>r.bottom&&s.y-half+1<r.top)return false;
+                if(&r!=support&&r.overlaps(s.x,s.y,half-1,half-1))return false;
             }
         }
         ++s.survived;return true;
@@ -168,12 +175,138 @@ public:
         return p;
     }
 };
+// Short rollouts with constant input; explicitly estimates, not native simulation.
+class ModeTrajectory {
+    static std::pair<std::vector<PPoint>,int> trace(Mode mode,float x,float y,float v,float speed,bool ground,bool flipped,bool wasHeld,bool down,float size,std::vector<Rect> const& rects){
+        constexpr int horizon=100;
+        std::vector<PPoint> points{{x,y}};
+        float g=flipped?-1.f:1.f, half=(mode==Mode::Wave?5.f:11.f)*size;
+        bool press=down&&!wasHeld;
+        int alive=0;
+        for(int t=0;t<horizon;++t){
+            float ox=x,oy=y;bool teleport=false;
+            switch(mode){
+            case Mode::Wave:v=(down?1.f:-1.f)*g*speed*(size<.8f?2.f:1.f);break;
+            case Mode::Ship:v=std::clamp(v+(down?.075f:-.055f)*g,-2.2f,2.2f);break;
+            case Mode::Swing:if(press&&t==0)g=-g;v=std::clamp(v-.065f*g,-2.5f,2.5f);break;
+            case Mode::Ball:if(ground&&down){g=-g;v=-.8f*g;ground=false;}v-=.06f*g;break;
+            case Mode::Spider:
+                if(ground&&down){
+                    float target=0,best=1e9f;
+                    for(auto const& r:rects)if(!r.hazard&&x>=r.left&&x<=r.right){
+                        float z=g>0?r.low(x,x)-half:r.high(x,x)+half;
+                        float d=(z-y)*g;if(d>0&&d<best){best=d;target=z;}
+                    }
+                    if(best<1e8f){y=target;g=-g;v=0;teleport=true;ground=true;points.push_back({x,y});}
+                    else return {points,alive};
+                }else v-=.06f*g;
+                break;
+            case Mode::Ufo:if(press&&t==0)v=1.85f*g;v-=.05f*g;break;
+            case Mode::Robot:
+                if(ground&&down){v=2.0f*g;ground=false;}
+                v+=(down&&t<26?.025f:-.06f)*g;break;
+            case Mode::Cube:if(ground&&down){v=2.795f*g;ground=false;}v-=.06f*g;break;
+            }
+            x+=speed;if(!teleport)y+=v;
+            bool hit=false,land=false;
+            for(auto const& r:rects){
+                if(!r.overlaps(x,y,half,half))continue;
+                bool canLand=mode==Mode::Cube||mode==Mode::Robot||mode==Mode::Ball||mode==Mode::Spider;
+                float surface=g>0?r.high(x,x):r.low(x,x);
+                float oldSurface=g>0?r.high(ox,ox):r.low(ox,ox);
+                if(!r.hazard&&canLand&&(!r.slope||r.floorSlope==(g>0))&&
+                     (oy-oldSurface)*g>=half-2.f&&v*g<=.2f){
+                    y=surface+half*g;v=0;land=true;
+                }else {hit=true;break;}
+            }
+            ground=land||teleport;
+            if(hit){points.push_back({x,y});break;}
+            ++alive;if(t%2==0||t==horizon-1)points.push_back({x,y});
+        }
+        return {std::move(points),alive};
+    }
+public:
+    static Prediction preview(Mode mode,float x,float y,float nativeV,float setting,bool ground,bool flipped,bool held,float size,std::vector<Rect> const& rects){
+        Prediction p;p.held=held;p.valid=true;p.approximate=true;p.horizon=100;
+        auto speed=PhysicsEstimate::speeds[PhysicsEstimate::band(setting)];
+        auto a=trace(mode,x,y,nativeV*.25f,speed,ground,flipped,held,held,size,rects);
+        auto b=trace(mode,x,y,nativeV*.25f,speed,ground,flipped,held,!held,size,rects);
+        p.path=std::move(a.first);p.safeTicks=a.second;p.rejected=std::move(b.first);p.rejectedTicks=b.second;
+        return p;
+    }
+};
+// Beam searches switch sequences rather than committing to one long hold.
+class FlightPlanner {
+    static constexpr int stride=4,horizon=80,width=14;
+    struct State{
+        float x=0,y=0,v=0,cost=0;bool held=false;
+        int alive=0;std::vector<PPoint> path;
+    };
+    static bool better(State const& a,State const& b){
+        if(a.alive!=b.alive)return a.alive>b.alive;
+        return a.cost<b.cost;
+    }
+    static State branch(Mode mode,float x,float y,float v,float speed,bool flipped,bool button,bool first,float size,std::vector<Rect> const& rects,float rise,float fall){
+        float g=flipped?-1.f:1.f,half=(mode==Mode::Wave?5.f:10.f)*size;
+        State init{x,y,v,0,button,0,{{x,y}}},best=init;
+        std::vector<State> beam{init};
+        for(int j=0;j<horizon/stride&&!beam.empty();++j){
+            std::vector<State> next;next.reserve(beam.size()*2);
+            for(auto const& old:beam)for(bool hold:{false,true}){
+                if(j==0&&hold!=first)continue;
+                auto s=old;s.cost+=hold!=s.held?.16f:0;s.held=hold;
+                bool alive=true;
+                for(int t=0;t<stride;++t){
+                    s.v=mode==Mode::Wave?(hold?1.f:-1.f)*speed*g*(size<.8f?2.f:1.f):
+                        std::clamp(s.v+(hold?rise:-fall)*g,-2.4f,2.4f);
+                    s.x+=speed;s.y+=s.v;float below=90,above=90;
+                    for(auto const& r:rects){
+                        if(r.right<s.x-half||r.left>s.x+half)continue;
+                        if(r.overlaps(s.x,s.y,half,half)){alive=false;break;}
+                        float low=r.low(s.x-half,s.x+half),high=r.high(s.x-half,s.x+half);
+                        if(high<=s.y)below=std::min(below,s.y-high);
+                        if(low>=s.y)above=std::min(above,low-s.y);
+                    }
+                    if(!alive)break;
+                    // Favor clearance and a relatively centred line; modestly prefer
+                    // staying near the current height if the passage has no walls.
+                    s.cost+=std::max(0.f,half+8.f-std::min(below,above))*.018f;
+                    s.cost+=std::abs(s.y-y)*.0005f;
+                    ++s.alive;
+                }
+                s.path.push_back({s.x,s.y});
+                if(better(s,best))best=s;
+                if(alive)next.push_back(std::move(s));
+            }
+            std::sort(next.begin(),next.end(),better);beam.clear();
+            std::unordered_set<std::uint64_t> seen;
+            for(auto& s:next){
+                auto k=(static_cast<std::uint64_t>(static_cast<int64_t>(std::floor(s.y/3.f))+1000000)*32+static_cast<int>(std::clamp(std::floor((s.v+4.f)*3.f),0.f,31.f)))*2+s.held;
+                if(seen.insert(k).second){beam.push_back(std::move(s));if(beam.size()>=width)break;}
+            }
+        }
+        return best;
+    }
+public:
+    static Prediction plan(Mode mode,float x,float y,float nativeV,float setting,bool flipped,bool held,float size,std::vector<Rect> const& rects,float rise=.075f,float fall=.055f,float bias=0){
+        float speed=PhysicsEstimate::speeds[PhysicsEstimate::band(setting)],v=std::clamp(nativeV*.25f,-3.f,3.f);
+        auto up=branch(mode,x,y,v,speed,flipped,held,false,size,rects,rise,fall);
+        auto down=branch(mode,x,y,v,speed,flipped,held,true,size,rects,rise,fall);
+        if(up.alive==down.alive){down.cost-=std::clamp(bias,-1.f,1.f)*.6f;}
+        bool press=better(down,up);auto& a=press?down:up;auto& b=press?up:down;
+        Prediction p;p.valid=true;p.approximate=true;p.held=press;p.horizon=horizon;
+        p.safeTicks=a.alive;p.rejectedTicks=b.alive;p.path=std::move(a.path);p.rejected=std::move(b.path);
+        return p;
+    }
+};
 // V3 uses a real-motion-calibrated cube planner; other modes use the existing
 // local sensor learner as a fallback, with its own independent saved values.
 class PredictLearner : public LocalLearner {
     CubePlanner planner;
     Tick planTick=-1;
     bool inCube=false;
+    float shipRise=.075f,shipFall=.055f,shipLastV=0;
+    Tick shipTick=-1;bool shipLastHeld=false;
     float troubleX=-100000.f;
     unsigned repeated=0;
     std::array<float,6> risk{};
@@ -188,19 +321,39 @@ public:
     bool planning=false;
     std::vector<Rect> visible;
     explicit PredictLearner(std::uint32_t seed=std::random_device{}()):LocalLearner(seed){}
-    void begin(){LocalLearner::begin();physics.reset();prediction={};planTick=-1;inCube=false;planned=0;planning=false;familyX=-100000.f;visible.clear();}
-    bool drive(SensorMap const& map,Sense const& s,float x,float y,bool ground,bool flipped,bool button,Tick tick,float percent,float nativeVelocity,float nativeSpeed){
+    void begin(){LocalLearner::begin();physics.reset();prediction={};planTick=-1;shipTick=-1;inCube=false;planned=0;planning=false;familyX=-100000.f;visible.clear();}
+    bool drive(SensorMap const& map,Sense const& s,float x,float y,bool ground,bool flipped,bool button,Tick tick,float percent,float nativeVelocity,float nativeSpeed,float vehicleSize=1.f){
         bool cube=s.mode==Mode::Cube&&!flipped;
         if(!cube){
-            if(inCube){LocalLearner::abort();running=true;nextDecision=tick;held=false;physics.reset();}
-            inCube=false;planning=false;prediction={};visible=map.nearby(x,35,230);
+            if(inCube){resetAction();running=true;nextDecision=tick;held=false;physics.reset();}
+            inCube=false;planning=false;visible=map.nearby(x,35,300);
+            if(s.mode==Mode::Wave||s.mode==Mode::Ship){
+                noteBest(percent,tick);positive=percent+burstBonus;
+                if(current!=s.mode){resetAction();current=s.mode;planTick=-1;shipTick=-1;}
+                if(s.mode==Mode::Ship){
+                    float vv=nativeVelocity*.25f;
+                    if(shipTick>=0&&tick>shipTick&&tick-shipTick<=8&&button==shipLastHeld){
+                        float change=(vv-shipLastV)*2.f/(tick-shipTick)*(flipped?-1.f:1.f)*(button?1.f:-1.f);
+                        if(change>.015f&&change<.20f){auto& a=button?shipRise:shipFall;a=.96f*a+.04f*change;}
+                    }
+                    if(tick>shipTick){shipTick=tick;shipLastV=vv;shipLastHeld=button;}
+                }
+                if(planTick<0||tick-planTick>=8||!prediction.valid){
+                    planTick=tick;
+                    float bias=transferValue(s,LocalAction::HoldShort)-transferValue(s,LocalAction::Wait);
+                    prediction=FlightPlanner::plan(s.mode,x,y,nativeVelocity,nativeSpeed,flipped,button,vehicleSize,visible,shipRise,shipFall,bias);
+                }
+                held=prediction.held;return held;
+            }
+            if(current==Mode::Wave||current==Mode::Ship)resetAction();
+            prediction={};
             return LocalLearner::decide(s,x,tick,percent);
         }
-        if(!inCube){LocalLearner::abort();running=true;nextDecision=tick;held=false;physics.reset();planTick=-1;inCube=true;}
+        if(!inCube){resetAction();running=true;nextDecision=tick;held=false;physics.reset();planTick=-1;inCube=true;}
         physics.observe(x,y,ground,button,tick,nativeVelocity,nativeSpeed);
         bool wasPlanning=planning;planning=physics.hasFloor;
-        if(planning&&!wasPlanning){LocalLearner::abort();running=true;nextDecision=tick;}
-        positive=percent;
+        if(planning&&!wasPlanning){resetAction();running=true;nextDecision=tick;}
+        noteBest(percent,tick);positive=percent+burstBonus;
         if(!planning)return LocalLearner::decide(s,x,tick,percent);
         if(planTick<0||tick-planTick>=4){
             auto model=physics;planTick=tick;++planned;
@@ -219,6 +372,14 @@ public:
                 model.jump*=1.f+.025f*variations[repeated%5];
             }
             prediction=planner.plan(x,y,ground,button,model,visible,pad);
+            // Generalized experience breaks ties only; never override a safer plan.
+            if(prediction.safeTicks==prediction.rejectedTicks&&prediction.safeTicks>=prediction.horizon){
+                float bonus=transferValue(s,LocalAction::HoldShort)-transferValue(s,LocalAction::Wait);
+                bool prefer=bonus>0;
+                if(std::abs(bonus)>.65f&&prefer!=prediction.held){
+                    std::swap(prediction.path,prediction.rejected);std::swap(prediction.safeTicks,prediction.rejectedTicks);prediction.held=prefer;
+                }
+            }
         }
         held=prediction.held;current=s.mode;return held;
     }
@@ -229,7 +390,7 @@ public:
             if(planning&&prediction.safeTicks>5)risk[family]=std::clamp(risk[family]+.18f,-1.f,3.f);
         }
         bool improved=LocalLearner::finish(score,won,x);
-        positive=std::max(0.f,score.percent)+(won?15.f:0.f);
+        positive=std::max(0.f,score.percent)+burstBonus+(won?15.f:0.f);
         return improved;
     }
     void abort(){LocalLearner::abort();physics.reset();prediction={};planning=false;}

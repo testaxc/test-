@@ -16,9 +16,13 @@ struct LocalState {
     std::array<unsigned,actionCount> visits{};
 };
 class LocalLearner {
-    struct Decision{std::uint64_t key;LocalAction action;float x;Tick tick;};
+    struct Decision{std::uint64_t key;LocalAction action;float x;Tick tick;std::uint64_t general=0;};
     std::mt19937 rng;
-    std::unordered_map<std::uint64_t,LocalState> states;
+    std::unordered_map<std::uint64_t,LocalState> states, general, imported;
+    std::deque<Decision> transferable;
+    Tick lastPlanRecord=-100;
+    bool boosted=false;
+    Tick boostTick=-1000;
     std::deque<Decision> recent;
     bool pending=false,startedHeld=false;
     Decision active{};
@@ -33,7 +37,7 @@ class LocalLearner {
 public:
     Score best,last;
     std::uint64_t attempts=0,deaths=0,wins=0;
-    float furthestX=0,positive=0,negative=0;
+    float furthestX=0,positive=0,negative=0,burstBonus=0;
     bool knownFrontier=false,running=false,held=false;
     Mode current=Mode::Cube;
     LocalAction action=LocalAction::Wait;
@@ -49,6 +53,107 @@ public:
         k=k*3+(a[8]<-.12f?0:a[8]>.12f?2:1);
         k=k*2+(a[1]>.65f||a[4]>.65f);
         return k;
+    }
+    // No world coordinate, elapsed time or level identity in the transfer key.
+    static std::uint64_t generalKey(Sense const& s){
+        auto const& a=s.input;
+        std::uint64_t k=static_cast<unsigned>(s.mode)+1;
+        auto bin=[&](float v){k=k*4+static_cast<unsigned>(std::clamp(v*4,0.f,3.f));};
+        k=k*6+distanceBin(s.hazardDistance);k=k*6+distanceBin(s.solidDistance);
+        for(int i:{1,2,4,5,6,7,9,13,14})bin(a[i]);
+        k=k*3+(a[8]<-.12f?0:a[8]>.12f?2:1);
+        for(int i:{10,11,12})k=k*2+(a[i]>.5f);
+        return k;
+    }
+    std::size_t importedCount()const{return imported.size();}
+    float transferValue(Sense const& s,LocalAction a)const{
+        auto k=generalKey(s);float total=0;
+        for(auto table:{&general,&imported}){
+            auto it=table->find(k);
+            if(it!=table->end()){auto i=idx(a);float n=it->second.visits[i];
+                total+=std::clamp(it->second.value[i],-4.f,4.f)*std::min(1.f,n/4.f)*.35f;}
+        }
+        return total;
+    }
+    void learnGeneral(Decision const& d,float reward){
+        if(!d.general)return;
+        if(general.size()>=stateLimit&&!general.contains(d.general))return;
+        auto& st=general[d.general];auto i=idx(d.action);
+        if(st.visits[i]<1000000)++st.visits[i];
+        st.value[i]=std::clamp(st.value[i]+.20f*(reward-st.value[i]),-8.f,8.f);
+    }
+    // Credit actions only after surviving enough distance to provide evidence.
+    void observeSuccess(float x){
+        while(!transferable.empty()&&x-transferable.front().x>=45.f){
+            learnGeneral(transferable.front(),2.f);transferable.pop_front();
+        }
+    }
+    void remember(Decision const& d){
+        if(transferable.size()>=64)transferable.pop_front();
+        transferable.push_back(d);
+    }
+    void noteBest(float percent,Tick tick,bool terminal=false){
+        if(boosted||percent<=std::max(0.f,best.percent)+.05f)return;
+        boosted=true;boostTick=tick;burstBonus=20.f;positive+=burstBonus;
+        // Terminal-only breakthroughs still get a recorded reward, but do not
+        // positively reinforce the fatal decision.
+        if(!terminal&&pending){learn(active,12.f);learnGeneral(active,5.f);}
+        if(!recent.empty()){learn(recent.back(),8.f);learnGeneral(recent.back(),4.f);}
+    }
+    bool burstActive(Tick tick)const{return boosted&&tick-boostTick<288;}
+    void planDecision(Sense const& s,float x,Tick tick,bool down){
+        observeSuccess(x);
+        if(tick-lastPlanRecord<4)return;
+        lastPlanRecord=tick;
+        if(pending){recent.push_back(active);if(recent.size()>3)recent.pop_front();}
+        current=s.mode;action=down?LocalAction::HoldShort:LocalAction::Wait;
+        active={key(s,x),action,x,tick,generalKey(s)};pending=true;remember(active);
+    }
+    void resetAction(){pending=false;recent.clear();transferable.clear();held=false;lastPlanRecord=-100;}
+    static bool readGeneral(std::filesystem::path const& path,std::unordered_map<std::uint64_t,LocalState>& out){
+        std::ifstream in(path);std::string magic;std::size_t n;
+        if(!(in>>magic>>n)||magic!="DASHGENERAL1"||n>stateLimit)return false;
+        std::unordered_map<std::uint64_t,LocalState> data;
+        for(std::size_t j=0;j<n;++j){
+            std::uint64_t k;LocalState st;if(!(in>>k))return false;
+            for(unsigned i=0;i<actionCount;++i)if(!(in>>st.value[i]>>st.visits[i])||!std::isfinite(st.value[i])||std::abs(st.value[i])>8.f||st.visits[i]>1000000)return false;
+            if(!data.emplace(k,st).second)return false;
+        }
+        out=std::move(data);return true;
+    }
+    bool saveGeneral(std::filesystem::path path)const{
+        path+=".general";auto tmp=path;tmp+=".tmp";auto bak=path;bak+=".bak";
+        std::ofstream out(tmp,std::ios::trunc);if(!out)return false;
+        out.precision(8);out<<"DASHGENERAL1 "<<general.size()<<'\n';
+        for(auto const& [k,s]:general){out<<k;for(unsigned i=0;i<actionCount;++i)out<<' '<<s.value[i]<<' '<<s.visits[i];out<<'\n';}
+        out.close();if(!out)return false;
+        std::error_code ec;std::filesystem::remove(bak,ec);ec.clear();
+        bool had=std::filesystem::exists(path,ec);if(ec)return false;
+        if(had){std::filesystem::rename(path,bak,ec);if(ec)return false;}
+        std::filesystem::rename(tmp,path,ec);if(ec){if(had){std::error_code restore;std::filesystem::rename(bak,path,restore);}return false;}
+        std::filesystem::remove(bak,ec);return true;
+    }
+    void importKnowledge(std::filesystem::path own){
+        imported.clear();own+=".general";
+        auto filename=own.filename().string();
+        // level- + sixteen hex digits; the remainder determines slot and model.
+        if(filename.size()<22)return;
+        auto suffix=filename.substr(22);
+        std::error_code ec;
+        for(std::filesystem::directory_iterator it(own.parent_path(),ec),end;!ec&&it!=end;it.increment(ec)){
+            auto file=it->path();auto name=file.filename().string();
+            if(file==own||!name.starts_with("level-")||name.size()<22||name.substr(22)!=suffix)continue;
+            std::unordered_map<std::uint64_t,LocalState> other;
+            if(!readGeneral(file,other))continue;
+            for(auto const& [k,s]:other){
+                if(imported.size()>=stateLimit&&!imported.contains(k))continue;
+                auto& d=imported[k];
+                for(unsigned i=0;i<actionCount;++i){
+                    unsigned n=std::min(s.visits[i],1000u),prev=d.visits[i];
+                    if(n){d.value[i]=(d.value[i]*prev+s.value[i]*n)/(prev+n);d.visits[i]=std::min(1000000u,prev+n);}
+                }
+            }
+        }
     }
     std::size_t stateCount()const{return states.size();}
     float value(std::uint64_t k,LocalAction a)const{
@@ -95,7 +200,7 @@ public:
         for(unsigned i=0;i<actionCount;++i){
             unsigned visits=it==states.end()?0:it->second.visits[i];
             float learned=it==states.end()?0.f:it->second.value[i];
-            float v=p[i]+learned+(explore&&visits==0&&d<130?.12f:0.f);
+            float v=p[i]+learned+transferValue(s,static_cast<LocalAction>(i))+(explore&&visits==0&&d<130?.12f:0.f);
             if(v>score){score=v;chosen=i;}
         }
         return static_cast<LocalAction>(chosen);
@@ -108,11 +213,12 @@ public:
         paidProgress=std::max(paidProgress,now);positive+=gain;return gain;
     }
     void begin(){
-        ++attempts;running=true;held=false;nextDecision=0;current=Mode::Cube;pending=false;recent.clear();positive=negative=0;paidProgress=0;
+        ++attempts;running=true;held=false;nextDecision=0;current=Mode::Cube;pending=false;recent.clear();positive=negative=burstBonus=0;paidProgress=0;boosted=false;boostTick=-1000;resetAction();
     }
     bool sampleDue(Tick tick,Mode mode)const{return !pending||tick>=nextDecision||mode!=current;}
     bool decide(Sense const& s,float x,Tick tick,float percent){
         if(!running)return false;
+        observeSuccess(x);noteBest(percent,tick);
         if(sampleDue(tick,s.mode)){
             if(pending){
                 float gain=rewardProgress(percent);
@@ -121,7 +227,7 @@ public:
             }else paidProgress=std::clamp(percent,0.f,100.f);
             if(current!=s.mode)held=false;
             current=s.mode;
-            action=choose(s,x);active={key(s,x),action,x,tick};pending=true;
+            action=choose(s,x);active={key(s,x),action,x,tick,generalKey(s)};pending=true;remember(active);
             startedHeld=held;releaseUntil=tick;pressUntil=tick;
             switch(action){
                 case LocalAction::Wait:nextDecision=tick+8;break;
@@ -139,6 +245,7 @@ public:
         if(!running)return false;
         running=false;held=false;last=score;
         if(won)score.percent=100.f;
+        observeSuccess(x);noteBest(score.percent,score.tick,!won);
         if(pending){float gain=rewardProgress(score.percent);if(gain>0.f&&frontier(active.x))learn(active,gain);}
         if(won){
             ++wins;positive+=15.f;if(pending)learn(active,15.f);
@@ -153,17 +260,17 @@ public:
                 for(auto it=recent.rbegin();it!=recent.rend()&&count<credit.size();++it){
                     if(std::abs(x-it->x)<=150.f){credit[count]=*it;total+=weights[count];++count;}
                 }
-                for(std::size_t i=0;i<count;++i)learn(credit[i],-negative*weights[i]/total);
+                for(std::size_t i=0;i<count;++i){learn(credit[i],-negative*weights[i]/total);learnGeneral(credit[i],-std::min(8.f,negative*weights[i]/total));}
             }
             if(std::abs(x-lastDeathX)<40.f)++repeated;else repeated=1;
             lastDeathX=x;
         }
-        pending=false;recent.clear();
+        pending=false;recent.clear();transferable.clear();
         if(!knownFrontier||x>furthestX){furthestX=x;knownFrontier=true;}
         bool better=score.percent>best.percent+.0001f||(std::abs(score.percent-best.percent)<=.0001f&&score.tick>best.tick);
         if(better||won){best=score;return true;}return false;
     }
-    void abort(){running=false;held=false;pending=false;recent.clear();}
+    void abort(){running=false;resetAction();}
     bool save(std::filesystem::path const& path)const{
         auto tmp=path;tmp+=".tmp";auto bak=path;bak+=".bak";
         std::error_code ec;std::filesystem::create_directories(path.parent_path(),ec);if(ec)return false;
@@ -175,7 +282,7 @@ public:
         std::filesystem::remove(bak,ec);ec.clear();bool exists=std::filesystem::exists(path,ec);if(ec)return false;
         if(exists){std::filesystem::rename(path,bak,ec);if(ec)return false;}
         std::filesystem::rename(tmp,path,ec);if(ec){if(exists){std::error_code restore;std::filesystem::rename(bak,path,restore);}return false;}
-        std::filesystem::remove(bak,ec);return true;
+        std::filesystem::remove(bak,ec);return saveGeneral(path);
     }
     bool load(std::filesystem::path const& path){
         std::ifstream in(path);std::string magic;Score s;std::uint64_t a,d,w;float fx,lx;bool known;unsigned rep;std::size_t count;
@@ -188,6 +295,7 @@ public:
             for(unsigned i=0;i<actionCount;++i)if(!(in>>st.value[i]>>st.visits[i])||!std::isfinite(st.value[i])||st.value[i]<-30||st.value[i]>15||st.visits[i]>1000000)return false;
             if(!loaded.emplace(k,st).second)return false;
         }
+        auto gp=path;gp+=".general";if(std::filesystem::exists(gp)&&!readGeneral(gp,general))return false;
         states=std::move(loaded);best=s;attempts=a;deaths=d;wins=w;furthestX=fx;knownFrontier=known;lastDeathX=lx;repeated=rep;return true;
     }
 };
