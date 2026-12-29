@@ -178,8 +178,8 @@ class $modify(DashLearnerLayer, PlayLayer) {
                 dash::Rect shape{r.origin.x,r.origin.x+r.size.width,r.origin.y,r.origin.y+r.size.height,hazard};
                 if(t==GameObjectType::Slope&&r.size.width>.01f){
                     shape.slope=true;shape.floorSlope=!obj->slopeFloorTop();
-                    shape.leftY=std::clamp(obj->slopeYPos(shape.left),shape.bottom,shape.top);
-                    shape.rightY=std::clamp(obj->slopeYPos(shape.right),shape.bottom,shape.top);
+                    shape.leftY=std::clamp(static_cast<float>(obj->slopeYPos(shape.left)),shape.bottom,shape.top);
+                    shape.rightY=std::clamp(static_cast<float>(obj->slopeYPos(shape.right)),shape.bottom,shape.top);
                     if(!std::isfinite(shape.leftY)||!std::isfinite(shape.rightY)||std::abs(shape.leftY-shape.rightY)<r.size.height*.5f)
                         shape.slope=false;
                 }
