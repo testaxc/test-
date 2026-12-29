@@ -106,6 +106,26 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(!persist()||!f->sessions.select(slot)){refreshHud();return false;}
         applySession(slot,std::move(loaded));f->message="Loaded";refreshHud();return true;
     }
+    bool clearSelected(int mode){
+        auto f=m_fields.self();if(!canTrain())return false;
+        if(f->teaching)stopTeaching();
+        f->armed=false;abortEpisode();sendButton(false);
+        if(!persist()){refreshHud();return false;}
+        if(!f->sessions.clear(f->slot,mode)){refreshHud();return false;}
+        // In-memory state must also be reset, or the next save would resurrect it.
+        auto paths=f->sessions.paths(f->slot);
+        dash::SessionData loaded;
+        if(!loaded.load(paths)){
+            // Preserve the unaffected models. The selected cleared model(s)
+            // still need a blank in-memory instance and fresh history path.
+            if(mode<0||mode==0){f->learner=dash::Learner{};f->timingHistory.load(paths.timingHistory);f->timingRun=0;}
+            if(mode<0||mode==1){f->neuro=dash::NeuroLearner{};f->neuroHistory.load(paths.neuroHistory);f->neuroRun=0;}
+            if(mode<0||mode==2){f->local=dash::LocalLearner{};f->localHistory.load(paths.localHistory);f->localRun=0;}
+            if(mode<0||mode==3){f->predict=dash::PredictLearner{};f->predictHistory.load(paths.predictHistory);f->predictRun=0;}
+        }else applySession(f->slot,std::move(loaded));
+        f->snapshot={};f->frozenVisual=false;f->demonstrating=false;
+        f->message="CLEARED";refreshHud();updateVisuals();return true;
+    }
     dash::History& history(){auto f=m_fields.self();return f->training==3?f->predictHistory:f->training==2?f->localHistory:f->training==1?f->neuroHistory:f->timingHistory;}
     dash::Trial captureTrial(PlayerObject* player, GameObject* object, bool complete){
         auto f=m_fields.self();dash::Trial t;
@@ -353,7 +373,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             f->elapsed=std::max(0.,static_cast<double>(m_attemptTime));f->peak=std::max(f->peak,static_cast<float>(getCurrentPercent()));
             f->predict.teacher.observe(e);
             f->sense=f->sensors.sample(e.x,e.y,e.vy,m_player1->m_playerSpeed,e.ground,e.flipped,e.held,e.mode);
-            if(e.mode==dash::Mode::Cube&&!e.flipped)f->predict.physics.observe(e.x,e.y,e.ground,e.held,f->tick);
+            if(e.mode==dash::Mode::Cube&&!e.flipped)f->predict.physics.observe(e.x,e.y,e.ground,e.held,f->tick,e.vy,m_player1->m_playerSpeed);
 
             return;
         }
@@ -366,7 +386,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(f->training==3){
             auto mode=playerMode();auto p=m_player1->getPosition();
             f->sense=f->sensors.sample(p.x,p.y,static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,mode);
-            auto decision=f->predict.drive(f->sensors,f->sense,p.x,p.y,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,f->tick,f->peak);
+            auto decision=f->predict.drive(f->sensors,f->sense,p.x,p.y,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,f->tick,f->peak,static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed);
             auto advised=f->predict.teacher.advise(manualState(f->held));
             f->demonstrating=advised.has_value();
             if(advised){
@@ -477,15 +497,18 @@ class $modify(DashLearnerLayer, PlayLayer) {
             if(points.size()>1){auto p=points.back();line(p.x-2,p.y-2,p.x+2,p.y+2,c,1.6f);line(p.x-2,p.y+2,p.x+2,p.y-2,c,1.6f);}
         };
         if(v.prediction.valid){
-            path(v.prediction.rejected,v.prediction.rejectedTicks>=110?ccColor3B{95,153,220}:red);
-            path(v.prediction.path,v.prediction.safeTicks>=110?green:ccColor3B{255,185,65});
+            // Cyan dotted line: immediate, unobstructed ballistic flight.
+            auto const& arc=v.prediction.ballistic;
+            for(std::size_t j=0;j+1<arc.size();j+=3){auto a=arc[j],b=arc[std::min(j+1,arc.size()-1)];line(a.x,a.y,b.x,b.y,{75,220,255},1.3f);}
+            path(v.prediction.rejected,v.prediction.rejectedTicks>=dash::CubePlanner::horizonTicks?ccColor3B{95,153,220}:red);
+            path(v.prediction.path,v.prediction.safeTicks>=dash::CubePlanner::horizonTicks?green:ccColor3B{255,185,65});
         }
         // Never wipe geometry in bulk: only hide surplus primitives after writing.
         for(std::size_t i=used;i<f->visualLines.size();++i)f->visualLines[i]->setVisible(false);
         for(std::size_t i=labels;i<f->visualLabels.size();++i)f->visualLabels[i]->setVisible(false);
         auto labelPos=project(pos.x,pos.y);labelPos.x=std::clamp(labelPos.x,100.f,std::max(100.f,screen.width-100.f));labelPos.y=std::clamp(labelPos.y+44.f,15.f,screen.height-16.f);
         f->brainLabel->setPosition(labelPos);
-        f->brainLabel->setString(fmt::format("{} {} | {} ticks | J {:.2f} G {:.2f}",v.manual?"TEACH":v.demo?"DEMO":v.planning?"PLAN":"SENSOR",v.held?"HOLD":"UP",v.prediction.safeTicks,v.physics.jump,v.physics.gravity).c_str());
+        f->brainLabel->setString(fmt::format("{} {} | {}t | H {:.0f}u W {:.0f}u | J {:.2f} G {:.3f}",v.manual?"TEACH":v.demo?"DEMO":v.planning?"PLAN":"SENSOR",v.held?"HOLD":"UP",v.prediction.safeTicks,v.physics.jump*v.physics.jump/(2*v.physics.gravity),2*v.physics.jump/v.physics.gravity*v.physics.speed,v.physics.jump,v.physics.gravity).c_str());
     }
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
@@ -701,6 +724,9 @@ public:
 class SessionsPopup : public geode::Popup {
     std::array<CCLabelBMFont*,dash::sessionCount> names{},neuroStats{},timingStats{},localStats{},predictStats{};
     CCLabelBMFont* status=nullptr;
+    CCLabelBMFont *clearModeText=nullptr,*clearSlotText=nullptr;
+    int confirm=-2;
+    unsigned confirmSlot=0;
     std::function<void()> changed;
     DashLearnerLayer* layer(){return activeLayer?static_cast<DashLearnerLayer*>(activeLayer):nullptr;}
     static std::string stats(std::uint64_t attempts,float best){
@@ -723,7 +749,29 @@ class SessionsPopup : public geode::Popup {
             }
         }
     }
+    void cancelClear(){
+        confirm=-2;confirmSlot=0;
+        if(clearModeText)clearModeText->setString("Clear mode");
+        if(clearSlotText)clearSlotText->setString("Clear slot");
+    }
+    void requestClear(bool all){
+        auto l=layer();if(!l||!l->canTrain())return;
+        int mode=all?-1:static_cast<int>(l->trainingMode());
+        if(confirm!=mode||confirmSlot!=l->currentSlot()){
+            cancelClear();confirm=mode;confirmSlot=l->currentSlot();
+            (all?clearSlotText:clearModeText)->setString("Confirm?");
+            status->setString(fmt::format("Clear {} in S{}? Press again to confirm.",all?"ALL modes":l->trainingLabel(),confirmSlot).c_str());
+            status->setColor({255,152,110});return;
+        }
+        cancelClear();
+        if(l->clearSelected(mode)){status->setString("Cleared (local recovery archive kept).");status->setColor({125,245,142});}
+        else {status->setString("Clear failed. Check local save files.");status->setColor({255,132,132});}
+        if(changed)changed();refresh();
+    }
+    void onClearMode(CCObject*){requestClear(false);}
+    void onClearSlot(CCObject*){requestClear(true);}
     void onSelect(CCObject* sender){
+        cancelClear();
         auto l=layer();if(!l||!l->canTrain())return;
         auto slot=static_cast<unsigned>(static_cast<CCNode*>(sender)->getTag());
         if(slot==l->currentSlot())return;
@@ -756,7 +804,16 @@ class SessionsPopup : public geode::Popup {
             auto item=CCMenuItemSpriteExtra::create(art,this,menu_selector(SessionsPopup::onSelect));
             item->setPosition({200.f,180.f-i*25.f});item->setTag(static_cast<int>(i+1));menu->addChild(item);
         }
-        status=makeLabel("Select a slot to switch. Existing saves stay intact.",.25f,{200.f,23.f},{.5f,.5f});
+        auto clearButton=[&](char const* name,float x,SEL_MenuHandler fn){
+            auto art=CCNode::create();art->setContentSize({103.f,19.f});
+            art->addChild(CCLayerColor::create({102,37,42,255},103.f,19.f));
+            auto label=makeLabel(name,.26f,{51.5f,9.5f},{.5f,.5f});art->addChild(label);
+            auto item=CCMenuItemSpriteExtra::create(art,this,fn);item->setPosition({x,15.f});menu->addChild(item);
+            return label;
+        };
+        clearModeText=clearButton("Clear mode",143.f,menu_selector(SessionsPopup::onClearMode));
+        clearSlotText=clearButton("Clear slot",257.f,menu_selector(SessionsPopup::onClearSlot));
+        status=makeLabel("Select a slot, or clear the active mode / slot.",.23f,{200.f,34.f},{.5f,.5f});
         m_mainLayer->addChild(status,3);refresh();return true;
     }
 public:

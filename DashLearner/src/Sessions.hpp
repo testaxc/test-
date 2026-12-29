@@ -1,6 +1,7 @@
 #pragma once
 #include "History.hpp"
 #include "PredictLearner.hpp"
+#include <chrono>
 
 namespace dash {
 constexpr unsigned sessionCount=6;
@@ -35,6 +36,41 @@ public:
         std::filesystem::rename(tmp,target,ec);
         if(ec){if(had){std::error_code restore;std::filesystem::rename(backup,target,restore);}return false;}
         std::filesystem::remove(backup,ec);return true;
+    }
+    // Move only files belonging to the chosen slot/mode, with rollback on failure.
+    // A cleared save is no longer active, but remains locally recoverable.
+    bool clear(unsigned slot,int mode=-1)const{
+        if(slot<1||slot>sessionCount||mode< -1||mode>3)return false;
+        auto p=paths(slot);std::vector<std::filesystem::path> bases;
+        auto add=[&](int m,std::filesystem::path const& brain,std::filesystem::path const& history){
+            if(mode!=-1&&mode!=m)return;
+            bases.push_back(brain);bases.push_back(history);
+            if(m==3){auto q=brain;q+=".physics";bases.push_back(q);q=brain;q+=".teach";bases.push_back(q);}
+        };
+        add(0,p.timing,p.timingHistory);add(1,p.neuro,p.neuroHistory);add(2,p.local,p.localHistory);add(3,p.predict,p.predictHistory);
+        std::vector<std::filesystem::path> files;
+        std::error_code ec;
+        for(auto const& base:bases)for(auto suffix:{"",".tmp",".bak"}){
+            auto file=base;file+=suffix;
+            if(std::filesystem::exists(file,ec))files.push_back(file);
+            if(ec)return false;
+        }
+        if(files.empty())return true;
+        auto stamp=std::chrono::system_clock::now().time_since_epoch().count();
+        auto backupRoot=root/"cleared-training";
+        std::filesystem::create_directories(backupRoot,ec);if(ec)return false;
+        auto backup=backupRoot/(prefix+"-s"+std::to_string(slot)+"-"+std::to_string(stamp));
+        if(!std::filesystem::create_directory(backup,ec)||ec)return false;
+        std::vector<std::filesystem::path> moved;
+        for(auto const& file:files){
+            std::filesystem::rename(file,backup/file.filename(),ec);
+            if(ec){
+                for(auto it=moved.rbegin();it!=moved.rend();++it){std::error_code rollback;std::filesystem::rename(backup/it->filename(),*it,rollback);}
+                return false;
+            }
+            moved.push_back(file);
+        }
+        return true;
     }
     template<class Brain> static bool loadBrain(Brain& brain,std::filesystem::path const& p){
         std::error_code ec;bool found=std::filesystem::exists(p,ec);

@@ -19,6 +19,21 @@ int main(){
     assert(store.select(1)&&store.selected()==1);
     dash::SessionData reload;assert(reload.load(p1));assert(reload.timing.best.percent==14.f&&reload.neuro.attempts==0);
     auto s=dash::sessionSummary(store,2);assert(s.valid&&s.neuroBest==10.8f&&s.timingAttempts==0&&s.predictBest==12.f&&s.predictAttempts==1);
+    // Legacy, mis-scaled physics is dropped without losing attempts or demos.
+    dash::Example e{40,15,0,dash::Mode::Cube,true,false,true};
+    two.predict.teacher.observe(e);assert(two.predict.teacher.commit(90)==1);assert(two.predict.save(p2.predict));
+    auto phys=p2.predict;phys+=".physics";std::ofstream(phys)<<"PREDICT1 0.65 0.2 0.4 8 10 0 3 0 0 0 0 0 0\n";
+    dash::SessionData migrated;assert(migrated.load(p2));assert(migrated.predict.attempts==1&&migrated.predict.teacher.advise(e)==true);
+    assert(migrated.predict.physics.jump>2.5&&migrated.predict.physics.speed>1.2);
+    dash::Trial trial;trial.attempt=1;trial.percent=12;assert(migrated.predictHistory.append(trial));
+    assert(store.clear(2,3));
+    dash::SessionData cleared;assert(cleared.load(p2));assert(cleared.predict.attempts==0&&cleared.predict.teacher.size()==0&&cleared.predictHistory.trials.empty());
+    assert(cleared.neuro.attempts==1);
+    assert(store.clear(2));assert(store.selected()==1);
+    dash::SessionData all;assert(all.load(p2)&&all.neuro.attempts==0);
+    dash::SessionData intact;assert(intact.load(p1)&&intact.timing.best.percent==14);
+    assert(std::filesystem::exists(dir/"cleared-training"));
+    assert(!store.clear(99)&&!store.clear(1,4));
     std::ofstream(store.paths(3).timing)<<"corrupt";
     dash::SessionData broken;assert(!broken.load(store.paths(3)));
     assert(!store.select(99)&&store.selected()==1);
