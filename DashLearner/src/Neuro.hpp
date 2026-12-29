@@ -32,6 +32,12 @@ public:
         std::sort(objects.begin(),objects.end(),[](auto a,auto b){return a.left<b.left;});
     }
     std::size_t size()const{return objects.size();}
+    std::vector<Rect> nearby(float x,float behind,float ahead)const{
+        std::vector<Rect> result;
+        auto it=std::lower_bound(objects.begin(),objects.end(),x-behind-maxWidth,[](auto r,float a){return r.left<a;});
+        for(;it!=objects.end()&&it->left<=x+ahead;++it)if(it->right>=x-behind)result.push_back(*it);
+        return result;
+    }
     Sense sample(float x,float y,float vertical,float speed,bool grounded,bool flipped,bool held,Mode mode) const {
         Sense s;s.mode=mode;
         // Distances in world units, with gravity-oriented three-lane obstacle proximity.

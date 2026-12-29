@@ -1,4 +1,4 @@
-# Dash Learner v0.5.1 — Geode source
+# Dash Learner v0.6.0 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -15,9 +15,9 @@ Option B: GitHub Actions (no local SDK required)
 
 ## Training in game
 1. Open a local editor copy of a normal classic level. Training is for local experiments, not leaderboard submissions. Practice, platformer and dual mode are unsupported.
-2. Pause. The N/T button selects Neuro (default) or Timing. Click AI to start training and restart. Click AI again to stop. Switching modes stops training until started again.
+2. Pause. The mode button cycles V3 (default), Timing, Neuro V1, and V2. Click AI to start training and restart. Click AI again to stop. Switching modes stops training until started again.
 3. The HUD reports native attempts, deaths, wins, progress, seconds, inputs sent, the nearby hazard distance, and current hold/release and gamemode. Pause aborts the current trial; restart to resume if still armed.
-4. Each level stores independent brains for the two modes. Timing keeps the v0.3.1 brain, while Neuro starts with new weights. Do not manually jump during training.
+4. Each level stores independent brains for all four modes. Timing keeps the v0.3.1 brain, while Neuro starts with new weights. Do not manually jump during training.
 
 ## Experimental neuroevolution
 Neuro uses a small neural controller for each of eight gamemodes, taking geometry proximity, ground state, velocity, speed, gravity, and the current button state as inputs. It may tap, hold, release or wait based on the sensed state, rather than editing a predefined click schedule. It starts from a rough heuristic and evolves weights from trial fitness; occasional larger mutations explore different behaviour. Timing mode retains the original timestamp optimiser. The geometry sensor is a static snapshot of approximate object rectangles taken at reset; moving or changing objects, slopes, portals and other special interactions are not fully modelled. Other gamemodes have experimental policies, not guaranteed solutions. The standalone controller tests cover sensor response, mutation, fitness and persistence; actual in-game behaviour needs testing.
@@ -26,10 +26,14 @@ Neuro uses a small neural controller for each of eight gamemodes, taking geometr
 Open the G pause-menu button to see the selected mode’s recorded outcomes. X is actual attempt number, Y is percentage. Each page contains up to 40 outcomes; arrows page through records or select individual trials. Auto scales Y to the page’s highest progress, Full fixes Y at 100%. Red: hazard, orange: solid or slope, gray: other/unknown, green: completion. The detail panel shows the collision object ID when available, gamemode, input state, grounded state, coordinates and velocity. History is saved independently for each level and mode. Older attempts were not recorded by v0.4.0 and cannot appear retroactively. Collision classification is based on the object supplied by the native death hook, not inferred intent.
 
 ## Saved sessions (S button)
-Six slots per local level, each with independent Neuro and Timing brains and logs. Slot 1 uses the original filenames, preserving existing data. Slots 2–6 start empty until trained. Select a row to save and stop current training and switch slots. The selected slot persists across restarts, and the HUD identifies it. Run / total counts attempts since opening this level or switching slots versus all attempts in this slot. The history graph uses the selected slot.
+Six slots per local level, each with independent V3, V2, Neuro and Timing brains and logs. Slot 1 uses the original filenames, preserving existing data. Slots 2–6 start empty until trained. Select a row to save and stop current training and switch slots. The selected slot persists across restarts, and the HUD identifies it. Run / total counts attempts since opening this level or switching slots versus all attempts in this slot. The history graph uses the selected slot.
 
 ## Neuro V2 (V2 mode)
 The V2 controller uses localized action-value learning (not a neural-network weight mutation), based on 90-unit spatial cells plus sensor state. It selects waiting, taps, 24-tick holds, 72-tick holds, or release intervals. It rewards observed forward progress and passing spatial cells, penalizes the fatal action and recent decisions, and concentrates exploration near the furthest known point. Repeated earlier failures allow recovery exploration. V2 stores a separate brain and history per slot. The other modes remain unchanged. HUD shows reward/penalty totals for the running attempt. It is still experimental and does not guarantee human-like performance.
 
 ## V2.1 reward rebalance
 V2 earns one point for each new percentage point reached in a run (not for each decision or elapsed tick). Death costs 3 + 0.4 × reached percentage points, distributed among up to four recent decisions. A completion adds 15 points. Original V2 files remain untouched; rebalance uses a fresh local2 brain/history so incompatible reward values cannot contaminate the experiment.
+
+## V3 predictive learner and Visuals (V)
+V3 calibrates horizontal speed, gravity and jump velocity from observed cube movement, searches hold/release paths up to 110 game progress ticks ahead and replans every five ticks. It treats static solid tops as landing surfaces and sides/undersides as collisions. Repeated deaths adjust approximate hazard margins and test alternate physics estimates. Normal-gravity cube only; other modes fall back to the independent V2 controller. This is a bounded approximate planner, not a full physics replay or neural network. Static rectangular geometry does not fully model slopes, moving objects, orbs, portals, or exact triangular hitboxes.
+Toggle V in the pause menu, select V3, and start AI training. The overlay uses world units: red hazard rectangles and dangerous faces, blue solid labels, green landable tops and surviving planned path, orange partial plan, red predicted failure, muted blue alternate surviving path. The motion estimates and observed jump/missed counts are shown above the cube. V3 has new separate save files and recorded history. The overlay and player-layer alignment require live testing.
