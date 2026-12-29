@@ -2,24 +2,37 @@
 #include "Neuro.hpp"
 #include <unordered_map>
 #include <optional>
+#include <unordered_set>
 namespace dash {
 struct Example {float x=0,y=0,vy=0; Mode mode=Mode::Cube; bool ground=false,flipped=false,held=false;};
 // A deliberately local demonstration memory. It cannot claim to know what a
 // human intended: it returns a held/released input only near an observed state.
 class TeachingMemory {
     static constexpr std::size_t limit=160000;
-    std::unordered_map<int,std::vector<Example>> cells;
+    struct Record{Example state;unsigned hold=0,release=0;};
+    std::unordered_map<int,std::vector<Record>> cells;
     std::vector<Example> pending;
     std::size_t count=0;
     mutable bool dirty=false;
     static int cell(float x){return static_cast<int>(std::clamp(std::floor(x/2.f),-10000000.f,10000000.f));}
     static bool valid(Example const& e){return std::isfinite(e.x)&&std::isfinite(e.y)&&std::isfinite(e.vy)&&std::abs(e.x)<20000000.f&&std::abs(e.y)<1000000.f&&std::abs(e.vy)<100000.f&&static_cast<unsigned>(e.mode)<modes;}
     static bool context(Example const&a,Example const&b){return a.mode==b.mode&&a.ground==b.ground&&a.flipped==b.flipped;}
-    void insert(Example e){
-        auto& bucket=cells[cell(e.x)];
-        for(auto& v:bucket)if(context(v,e)&&std::abs(v.y-e.y)<3.f&&std::abs(v.vy-e.vy)<.6f){v=e;dirty=true;return;}
-        if(count>=limit||bucket.size()>=12)return;
-        bucket.push_back(e);++count;dirty=true;
+    void insert(Example e,std::unordered_set<std::uint64_t>& seen){
+        int c=cell(e.x);auto& bucket=cells[c];std::size_t i=0;
+        for(;i<bucket.size();++i){
+            auto const& v=bucket[i].state;
+            if(context(v,e)&&std::abs(v.y-e.y)<3.f&&std::abs(v.vy-e.vy)<.6f)break;
+        }
+        if(i==bucket.size()){
+            if(count>=limit||bucket.size()>=12)return;
+            bucket.push_back({e,0,0});++count;
+        }
+        // One vote per nearby state/action per demonstration, not per rendered frame.
+        auto k=(static_cast<std::uint64_t>(c+10000000)*16+i)*2+e.held;
+        if(!seen.insert(k).second)return;
+        auto& r=bucket[i];auto& votes=e.held?r.hold:r.release;
+        if(votes<1000000)++votes;
+        dirty=true;
     }
 public:
     std::size_t size()const{return count;}
@@ -31,31 +44,34 @@ public:
         if(pending.size()<limit)pending.push_back(e);
     }
     std::size_t commit(float reached,bool completed=false){
-        std::size_t accepted=0;
-        for(auto e:pending) if(completed||reached-e.x>=40.f){insert(e);++accepted;}
+        std::size_t accepted=0;std::unordered_set<std::uint64_t> seen;
+        for(auto e:pending) if(completed||reached-e.x>=40.f){insert(e,seen);++accepted;}
         pending.clear();return accepted;
     }
     std::optional<bool> advise(Example q)const {
         if(!valid(q))return {};
-        std::optional<bool> best;float score=100.f;
+        float hold=0,release=0;
         for(int k=cell(q.x)-2;k<=cell(q.x)+2;++k){
             auto it=cells.find(k);if(it==cells.end())continue;
-            for(auto const&e:it->second){
-                if(!context(e,q))continue;
+            for(auto const&r:it->second){
+                auto const& e=r.state;if(!context(e,q))continue;
                 float dx=std::abs(e.x-q.x),dy=std::abs(e.y-q.y),dv=std::abs(e.vy-q.vy);
                 if(dx>3.2f||dy>7.f||dv>2.0f)continue;
                 float d=dx+dy*.6f+dv*1.8f;
-                if(d<score){score=d;best=e.held;}
+                float weight=1.f/((1.f+d)*(1.f+d));
+                float n=static_cast<float>(r.hold+r.release);
+                if(n>0){float confidence=std::min(n,8.f);hold+=weight*confidence*r.hold/n;release+=weight*confidence*r.release/n;}
             }
         }
-        return best;
+        if(hold+release<.0001f||std::abs(hold-release)<.20f*(hold+release))return {};
+        return hold>release;
     }
     bool save(std::filesystem::path target)const{
         if(!dirty)return true;
         auto tmp=target;tmp+=".tmp";auto bak=target;bak+=".bak";
         std::ofstream out(tmp,std::ios::trunc);if(!out)return false;
-        out.precision(9);out<<"DASHTEACH1 "<<count<<'\n';
-        for(auto const&[key,bucket]:cells)for(auto const&e:bucket)out<<e.x<<' '<<e.y<<' '<<e.vy<<' '<<static_cast<unsigned>(e.mode)<<' '<<e.ground<<' '<<e.flipped<<' '<<e.held<<'\n';
+        out.precision(9);out<<"DASHTEACH2 "<<count<<'\n';
+        for(auto const&[key,bucket]:cells)for(auto const&r:bucket){auto const& e=r.state;out<<e.x<<' '<<e.y<<' '<<e.vy<<' '<<static_cast<unsigned>(e.mode)<<' '<<e.ground<<' '<<e.flipped<<' '<<r.hold<<' '<<r.release<<'\n';}
         out.close();if(!out)return false;
         std::error_code ec;std::filesystem::remove(bak,ec);ec.clear();bool had=std::filesystem::exists(target,ec);if(ec)return false;
         if(had){std::filesystem::rename(target,bak,ec);if(ec)return false;}
@@ -64,11 +80,17 @@ public:
     }
     bool load(std::filesystem::path target){
         std::ifstream in(target);if(!in)return !std::filesystem::exists(target);
-        std::string magic;std::size_t n;if(!(in>>magic>>n)||magic!="DASHTEACH1"||n>limit)return false;
+        std::string magic;std::size_t n;if(!(in>>magic>>n)||(magic!="DASHTEACH1"&&magic!="DASHTEACH2")||n>limit)return false;
         TeachingMemory tmp;
-        for(std::size_t i=0;i<n;++i){Example e;unsigned mode,g,f,h;if(!(in>>e.x>>e.y>>e.vy>>mode>>g>>f>>h)||mode>=modes||g>1||f>1||h>1)return false;
-            e.mode=static_cast<Mode>(mode);e.ground=g;e.flipped=f;e.held=h;if(!valid(e))return false;
-            auto& bucket=tmp.cells[cell(e.x)];if(bucket.size()>=12)return false;bucket.push_back(e);++tmp.count;}
+        for(std::size_t i=0;i<n;++i){
+            Example e;unsigned mode,g,f,h=0,r=0;
+            if(!(in>>e.x>>e.y>>e.vy>>mode>>g>>f>>h)||mode>=modes||g>1||f>1)return false;
+            if(magic=="DASHTEACH1"){if(h>1)return false;r=1-h;}
+            else if(!(in>>r)||h>1000000||r>1000000||h+r==0)return false;
+            e.mode=static_cast<Mode>(mode);e.ground=g;e.flipped=f;e.held=h>r;if(!valid(e))return false;
+            auto& bucket=tmp.cells[cell(e.x)];if(bucket.size()>=12)return false;
+            bucket.push_back({e,h,r});++tmp.count;
+        }
         *this=std::move(tmp);return true;
     }
 };

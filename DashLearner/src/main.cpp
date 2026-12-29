@@ -327,12 +327,13 @@ class $modify(DashLearnerLayer, PlayLayer) {
         auto f=m_fields.self();
         if(!f->teaching)return;
         auto accepted=f->predict.teacher.commit(f->teachReached,complete);
+        f->predict.commitDemo(f->teachReached,complete);
         if(accepted&&!persist())log::warn("Dash Learner: could not persist demonstration");
         f->manualHeld=false;
     }
     void beginTeachingSegment(){
         auto f=m_fields.self();
-        f->predict.teacher.clearPending();f->manualHeld=false;f->demonstrating=false;
+        f->predict.teacher.clearPending();f->predict.clearDemo();f->manualHeld=false;f->demonstrating=false;
         f->predict.physics.reset();f->predict.prediction={};f->predict.planning=false;
         f->teachReached=m_player1?m_player1->getPositionX():0.f;
         f->origin=static_cast<dash::Tick>(m_gameState.m_currentProgress);
@@ -386,6 +387,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             f->elapsed=std::max(0.,static_cast<double>(m_attemptTime));f->peak=std::max(f->peak,static_cast<float>(getCurrentPercent()));
             f->predict.teacher.observe(e);
             f->sense=f->sensors.sample(e.x,e.y,e.vy,m_player1->m_playerSpeed,e.ground,e.flipped,e.held,e.mode);
+            f->predict.observeDemo(f->sense,e.x,f->tick,e.held);
             if(e.mode==dash::Mode::Cube&&!e.flipped)f->predict.physics.observe(e.x,e.y,e.ground,e.held,f->tick,e.vy,m_player1->m_playerSpeed);
 
             return;

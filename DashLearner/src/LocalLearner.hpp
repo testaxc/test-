@@ -20,6 +20,8 @@ class LocalLearner {
     std::mt19937 rng;
     std::unordered_map<std::uint64_t,LocalState> states, general, imported;
     std::deque<Decision> transferable;
+    std::vector<Decision> demoPending;
+    Tick demoTick=-100;
     Tick lastPlanRecord=-100;
     bool boosted=false;
     Tick boostTick=-1000;
@@ -92,6 +94,21 @@ public:
         if(transferable.size()>=64)transferable.pop_front();
         transferable.push_back(d);
     }
+    void observeDemo(Sense const& s,float x,Tick tick,bool down){
+        auto a=down?LocalAction::HoldShort:LocalAction::Wait;
+        if(!demoPending.empty()&&tick-demoTick<8&&demoPending.back().action==a)return;
+        demoTick=tick;
+        if(demoPending.size()<stateLimit)demoPending.push_back({key(s,x),a,x,tick,generalKey(s)});
+    }
+    void commitDemo(float reached,bool complete){
+        std::unordered_map<std::uint64_t,unsigned> seen;
+        for(auto const& d:demoPending)if(complete||reached-d.x>=40.f){
+            auto mask=1u<<idx(d.action);auto& n=seen[d.general];
+            if(!(n&mask)){learnGeneral(d,6.f);n|=mask;}
+        }
+        demoPending.clear();demoTick=-100;
+    }
+    void clearDemo(){demoPending.clear();demoTick=-100;}
     void noteBest(float percent,Tick tick,bool terminal=false){
         if(boosted||percent<=std::max(0.f,best.percent)+.05f)return;
         boosted=true;boostTick=tick;burstBonus=20.f;positive+=burstBonus;

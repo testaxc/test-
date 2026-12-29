@@ -55,3 +55,5 @@ In S, select a session and use Clear mode (current model only) or Clear slot (al
 - A new progress record (over the prior best by 0.05 percentage points) grants +20 once per run. The HUD briefly highlights the boost for 0.6 seconds; normal progress rewards and escalating death penalty remain. Timing and Neuro V1 fitness are unchanged.
 
 - V3 ship and wave search short sequences of hold/release decisions, favoring survival and clearance. Ship acceleration is refined from measured motion when input is unchanged. Other non-cube modes remain sensor-driven and have estimated visual rollouts.
+
+Teaching memory now retains independent hold/release votes from repeated successful demonstrations. Conflicting observations return control to the planner rather than blindly copying the newest session. Older DASHTEACH1 examples migrate on load; new demonstrations also train the transferable sensory model from successful prefixes.
