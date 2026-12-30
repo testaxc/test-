@@ -43,7 +43,24 @@ public:
         if(!pending.empty()&&std::abs(pending.back().x-e.x)<.01f&&context(pending.back(),e)){pending.back()=e;return;}
         if(pending.size()<limit)pending.push_back(e);
     }
+    // A jump that ends in death is not a successful demonstration, even if
+    // the takeoff was more than 40 units before the collision.
+    float provenReached(float reached,bool completed=false)const{
+        if(completed||pending.empty())return reached;
+        auto const& last=pending.back();
+        if(last.mode!=Mode::Cube||last.ground)return reached;
+        for(auto i=pending.rbegin();i!=pending.rend();++i){
+            if(i->mode!=last.mode)break;
+            if(i->flipped!=last.flipped)break;
+            if(i->ground){
+                if(i->held)return std::min(reached,i->x+39.f);
+                break;
+            }
+        }
+        return reached;
+    }
     std::size_t commit(float reached,bool completed=false){
+        reached=provenReached(reached,completed);
         std::size_t accepted=0;std::unordered_set<std::uint64_t> seen;
         for(auto e:pending) if(completed||reached-e.x>=40.f){insert(e,seen);++accepted;}
         pending.clear();return accepted;

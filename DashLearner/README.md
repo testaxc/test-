@@ -1,4 +1,4 @@
-# Dash Learner v0.6.5 — Geode source
+# Dash Learner v0.6.6 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -64,3 +64,6 @@ V3 records actual held/released decisions (including demonstrations), position, 
 ## 0.6.5 practice, StartPos and shape geometry
 - Practice and StartPos sessions train on the actual spawn/checkpoint state. The same level memory learns from those runs; rewards count progress from the segment start, and a segment completion never updates the full-level best or win total. History records start/end percentages; blue vertical lines show partial attempts. Training from practice/StartPos resumes from the paused position; native checkpoints govern retries. Timing/Neuro modes automatically switch to V3 for partial runs; V2/V3 both support partial scoring.
 - Circular hazards use native collision radius and centre; non-quarter-turn objects use native oriented-box corners. Circle/box and convex polygon/box narrow-phase checks avoid empty bounding-box corners. The overlay now shows hazards red, solids/slopes blue, and predicted collisions red. Rotated native boxes are not a reconstruction of arbitrary art or every custom shape. Geometry transforms are sampled at reset/segment start; continuously moving geometry and exact player rotation remain limitations.
+
+## v0.6.6 — failed takeoff correction
+Manual failed cube jumps no longer become positive demonstrations simply because they travel 40 units. The learner records manual failures and assigns airborne deaths to the observed takeoff instead of the preceding waits. Demonstrations cannot override a clearly unsafe predicted action or a known bad takeoff when waiting is safe. Existing session files remain compatible.

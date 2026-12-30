@@ -350,14 +350,15 @@ class $modify(DashLearnerLayer, PlayLayer) {
     void commitTeaching(bool complete=false){
         auto f=m_fields.self();
         if(!f->teaching)return;
+        auto proven=f->predict.teacher.provenReached(f->teachReached,complete);
         auto accepted=f->predict.teacher.commit(f->teachReached,complete);
-        f->predict.commitDemo(f->teachReached,complete);
+        f->predict.commitDemo(proven,complete);
         if(accepted&&!persist())log::warn("Dash Learner: could not persist demonstration");
         f->manualHeld=false;
     }
     void beginTeachingSegment(){
         auto f=m_fields.self();
-        f->predict.teacher.clearPending();f->predict.clearDemo();f->manualHeld=false;f->demonstrating=false;
+        f->predict.teacher.clearPending();f->predict.clearDemo();f->predict.mistakes.begin();f->manualHeld=false;f->demonstrating=false;
         f->predict.physics.reset();f->predict.prediction={};f->predict.planning=false;
         f->teachReached=m_player1?m_player1->getPositionX():0.f;
         f->origin=static_cast<dash::Tick>(m_gameState.m_currentProgress);
@@ -381,6 +382,9 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(down&&!f->manualHeld)++f->pulses;
         f->manualHeld=down;
         auto e=manualState(down);f->teachReached=std::max(f->teachReached,e.x);f->predict.teacher.observe(e);
+        auto tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
+        auto sense=f->sensors.sample(e.x,e.y,e.vy,m_player1->m_playerSpeed,e.ground,e.flipped,e.held,e.mode);
+        f->predict.mistakes.observe(sense,e.x,e.y,e.vy*.25f,e.ground,e.flipped,e.held,tick,0);
     }
     void beginTrainingSegment(){
         auto f=m_fields.self();
@@ -423,6 +427,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             f->predict.teacher.observe(e);
             f->sense=f->sensors.sample(e.x,e.y,e.vy,m_player1->m_playerSpeed,e.ground,e.flipped,e.held,e.mode);
             f->predict.observeDemo(f->sense,e.x,f->tick,e.held);
+            f->predict.mistakes.observe(f->sense,e.x,e.y,e.vy*.25f,e.ground,e.flipped,e.held,f->tick,0);
             if(e.mode==dash::Mode::Cube&&!e.flipped)f->predict.physics.observe(e.x,e.y,e.ground,e.held,f->tick,e.vy,m_player1->m_playerSpeed);
 
             return;
@@ -446,7 +451,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             auto advised=f->predict.teacher.advise(manualState(f->held));
             bool grounded=m_player1->m_isOnGround,flipped=m_player1->m_isUpsideDown;
             float nativeV=static_cast<float>(m_player1->m_yVelocity);
-            if(advised&&f->predict.avoid(f->sense,p.x,p.y,nativeV,grounded,flipped,*advised,decision))advised.reset();
+            if(advised&&f->predict.rejectDemo(f->sense,p.x,p.y,nativeV,grounded,flipped,*advised,decision))advised.reset();
             f->demonstrating=advised.has_value();
             if(advised){
                 decision=*advised;
@@ -621,7 +626,13 @@ class $modify(DashLearnerLayer, PlayLayer) {
         }
         auto trial=candidate?captureTrial(player,object,false):dash::Trial{};
         PlayLayer::destroyPlayer(player,object);
-        if(f->teaching&&player==m_player1&&player&&player->m_isDead)commitTeaching();
+        if(f->teaching&&player==m_player1&&player&&player->m_isDead){
+            auto p=player->getPosition();
+            f->predict.outcome(p.x,p.y,playerMode(),
+                std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin),
+                false,2,-1);
+            commitTeaching();persist();
+        }
         if(candidate && player->m_isDead && running()){
             sendButton(false);
             if(f->training==3)f->predict.outcome(trial.x,trial.y,trial.mode,f->tick,false,static_cast<unsigned>(trial.outcome),trial.objectId);

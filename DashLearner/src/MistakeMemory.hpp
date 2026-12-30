@@ -93,7 +93,7 @@ public:
     }
     void observe(Sense const& s,float x,float y,float v,bool ground,bool flipped,bool down,Tick tick,int safe){
         if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(v))return;
-        bool edge=trace.empty()||trace.back().held!=down||trace.back().mode!=s.mode;
+        bool edge=trace.empty()||trace.back().held!=down||trace.back().mode!=s.mode||trace.back().ground!=ground||trace.back().flipped!=flipped;
         if(!trace.empty()&&!edge&&tick-trace.back().tick<4)return;
         confirm(x);
         trace.push_back({key(x,y,v,s.mode,ground,flipped),LocalLearner::generalKey(s),x,y,v,tick,s.mode,down,ground,flipped,edge,safe});
@@ -109,6 +109,21 @@ public:
             // Only count a false-safe claim close to the crash; not an obsolete prediction.
             if(last.mode==mode&&tick>=last.tick&&tick-last.tick<=16&&last.safe>(tick-last.tick)/2+5){
                 z.misses=std::min(1000000u,z.misses+1);++corrections;
+            }
+        }
+        // If the cube died in flight, blame the actual takeoff rather than
+        // the preceding waits. Otherwise the learner tends to jump even earlier.
+        if(mode==Mode::Cube&&!trace.back().ground){
+            for(auto i=trace.rbegin();i!=trace.rend();++i){
+                auto const& s=*i;
+                if(s.mode!=mode||x-s.x>180.f||tick<s.tick||tick-s.tick>320)break;
+                if(!s.ground)continue;
+                if(s.held){
+                    fail(local,s.key,true,x,3.5f);
+                    fail(shared,s.context,true,0,1.f);
+                    trace.clear();return;
+                }
+                break;
             }
         }
         std::unordered_set<std::uint64_t> seen,seenShared;

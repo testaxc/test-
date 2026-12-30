@@ -412,6 +412,15 @@ public:
         }
         ++mistakes.avoided;return true;
     }
+    bool rejectDemo(Sense const& s,float x,float y,float nativeV,bool ground,bool flipped,bool proposed,bool planned){
+        // Demonstration is a suggestion, not a command. A known failed
+        // takeoff should lose to a safe wait even if the old teacher held.
+        if(s.mode==Mode::Cube&&ground&&proposed&&!planned&&
+            mistakes.penalty(x,y,nativeV*.25f,s.mode,ground,flipped,true)>=2.f&&
+            (!prediction.valid||prediction.safeTicks>=12)){++mistakes.avoided;return true;}
+        if(proposed!=planned&&prediction.valid&&prediction.safeTicks>=12&&prediction.rejectedTicks<12)return true;
+        return avoid(s,x,y,nativeV,ground,flipped,proposed,planned);
+    }
     void outcome(float x,float y,Mode mode,Tick tick,bool won,unsigned cause,int object){
         mistakes.finish(x,y,mode,tick,won,cause,object);
     }

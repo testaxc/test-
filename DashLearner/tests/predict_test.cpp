@@ -89,6 +89,18 @@ int main(){
     memory.begin();memory.observe(s,0,15,0,true,false,false,0,80);
     memory.observe(s,70,15,0,true,false,true,120,80);
     assert(memory.penalty(0,15,0,dash::Mode::Cube,true,false,false)<priorRisk);
+    // Early observed takeoff: penalize pressing, not the preceding waits.
+    dash::PredictLearner early(42);
+    early.mistakes.begin();
+    early.mistakes.observe(s,0,15,0,true,false,false,0,0);
+    early.mistakes.observe(s,18,15,0,true,false,true,28,0);
+    early.mistakes.observe(s,20,20,2.7f,false,false,true,30,0);
+    early.mistakes.observe(s,125,25,-2.4f,false,false,false,190,0);
+    early.mistakes.finish(130,20,dash::Mode::Cube,200,false,0,8);
+    assert(early.mistakes.penalty(18,15,0,dash::Mode::Cube,true,false,true)>=3.5f);
+    assert(early.mistakes.penalty(0,15,0,dash::Mode::Cube,true,false,false)==0);
+    early.prediction.valid=true;early.prediction.safeTicks=180;early.prediction.held=false;
+    assert(early.rejectDemo(s,18,15,0,true,false,true,false));
     // Actual ship decisions are learned separately from cube approaches.
     auto flying=s;flying.mode=dash::Mode::Ship;flying.input[10]=0;
     for(int attempt=0;attempt<4;++attempt){

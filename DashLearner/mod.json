@@ -3,7 +3,7 @@
   "gd": {"win": "2.2081"},
   "id": "ccoil.dashlearner",
   "name": "Dash Learner",
-  "version": "v0.6.5",
+  "version": "v0.6.6",
   "developer": "C_Coil",
-  "description": "Rotated/circular collision shapes, practice and StartPos training, and transferable action learning for local classic levels."
+  "description": "Outcome-aware demonstration learning, rotated/circular hitboxes, practice and StartPos training for local classic levels."
 }
