@@ -75,7 +75,7 @@ class WavePlanner {
     }
 public:
     static Prediction plan(float x,float y,float speed,float ratio,bool flipped,bool held,float size,int age,
-                           std::vector<Rect> const& rects,MistakeMemory const* memory=nullptr,float bias=0){
+                           std::vector<Rect> const& rects,MistakeMemory const* memory=nullptr,float bias=0,int commitment=1){
         float half=5.f*std::clamp(size,.5f,1.5f);
         speed=std::clamp(speed,.5f,4.f);ratio=std::clamp(ratio,.65f,2.75f);
         std::array<Slice,horizon> slices;
@@ -95,7 +95,7 @@ public:
             }
             if(t<12&&(above+below<35.f||std::min(above,below)<half+7.f))tight=true;
         }
-        int stride=tight?1:2;
+        int stride=std::max(tight?1:2,std::clamp(commitment,1,24));
         auto up=branch(x,y,speed,ratio,flipped,held,age,false,half,slices,memory,bias,stride);
         auto down=branch(x,y,speed,ratio,flipped,held,age,true,half,slices,memory,bias,stride);
         bool press=better(down,up);auto&a=press?down:up;auto&b=press?up:down;

@@ -80,11 +80,12 @@ class DualPlanner {
         if(wasGround&&!b.ground&&b.mode==Mode::Ball&&press)cost+=.05f;
         return true;
     }
-    static State branch(std::array<DualBody,2> const& bodies,bool held,bool first,std::vector<Rect> const& rs,std::array<MistakeMemory,2> const* memory){
+    static State branch(std::array<DualBody,2> const& bodies,bool held,bool first,std::vector<Rect> const& rs,std::array<MistakeMemory,2> const* memory,int commitment){
         State initial{{init(bodies[0],rs),init(bodies[1],rs)},held};
         for(unsigned p=0;p<2;++p)initial.paths[p][0]={initial.b[p].x,initial.b[p].y};
         State best=initial;std::vector<State> beam{initial};
-        for(int i=0;i<horizon/stride&&!beam.empty();++i){
+        int stepSize=std::max(stride,std::clamp(commitment,1,24));
+        for(int i=0,spent=0;spent<horizon&&!beam.empty();++i,spent+=stepSize){
             std::vector<State> next;next.reserve(beam.size()*2);
             for(auto const& old:beam)for(bool down:{false,true}){
                 if(i==0&&down!=first)continue;
@@ -92,7 +93,7 @@ class DualPlanner {
                 if(down!=s.held){s.cost+=wave?1.1f+.24f*std::max(0,8-s.age):.22f;s.age=0;}s.held=down;
                 if(memory)for(unsigned p=0;p<2;++p){auto const& b=s.b[p];s.cost+=(*memory)[p].penalty(b.x,b.y,b.v,b.mode,b.ground,b.g<0,down)*1.8f;}
                 bool safe=true;
-                for(int t=0;t<stride;++t){
+                for(int t=0;t<std::min(stepSize,horizon-spent);++t){
                     bool a=step(s.b[0],down,press&&t==0,rs,s.cost),b=step(s.b[1],down,press&&t==0,rs,s.cost);
                     if(!a||!b){safe=false;break;}++s.alive;++s.age;
                 }
@@ -114,8 +115,8 @@ class DualPlanner {
         return best;
     }
 public:
-    static DualPlan plan(std::array<DualBody,2> const& b,bool held,std::vector<Rect> const& rs,std::array<MistakeMemory,2> const* memory=nullptr,float bias=0){
-        auto up=branch(b,held,false,rs,memory),down=branch(b,held,true,rs,memory);
+    static DualPlan plan(std::array<DualBody,2> const& b,bool held,std::vector<Rect> const& rs,std::array<MistakeMemory,2> const* memory=nullptr,float bias=0,int commitment=1){
+        auto up=branch(b,held,false,rs,memory,commitment),down=branch(b,held,true,rs,memory,commitment);
         if(down.alive==up.alive)down.cost-=std::clamp(bias,-6.f,6.f);
         bool press=better(down,up);auto& a=press?down:up;auto& r=press?up:down;
         DualPlan result;

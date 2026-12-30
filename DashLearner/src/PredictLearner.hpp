@@ -157,17 +157,18 @@ class CubePlanner{
         if(a.survived!=b.survived)return a.survived>b.survived;
         return a.cost<b.cost;
     }
-    static State branch(bool first,float x,float y,float v,bool grounded,bool held,PhysicsEstimate const& model,std::vector<Rect> const& rects,float padding,MistakeMemory const* memory,bool buffered){
+    static State branch(bool first,float x,float y,float v,bool grounded,bool held,PhysicsEstimate const& model,std::vector<Rect> const& rects,float padding,MistakeMemory const* memory,bool buffered,int commitment){
         State initial;initial.x=x;initial.y=y;initial.v=v;initial.ground=grounded;initial.held=held;initial.g=model.flipped?-1.f:1.f;initial.orbArmed=held&&buffered;initial.first=first;initial.points[0]={x,y};
         State best=initial;std::vector<State> beam{initial};
-        for(int j=0;j<segments&&!beam.empty();++j){
+        int stepSize=std::max(stride,std::clamp(commitment,1,24));
+        for(int j=0,spent=0;spent<horizon&&!beam.empty();++j,spent+=stepSize){
             std::vector<State> next;next.reserve(beam.size()*2);
             for(auto const& old:beam)for(bool down:{false,true}){
                 if(!j&&down!=first)continue;
                 auto s=old;s.cost+=down?.045f:0.f;if(down!=old.held)s.cost+=.035f;if(down&&!old.held)s.orbArmed=true;if(!down)s.orbArmed=false;s.held=down;
                 if(memory)s.cost+=memory->penalty(s.x,s.y,s.v,Mode::Cube,s.ground,s.g<0,down)*1.8f;
                 bool alive=true;
-                for(int k=0;k<stride;++k)if(!step(s,down,model,rects,padding,memory)){alive=false;break;}
+                for(int k=0;k<std::min(stepSize,horizon-spent);++k)if(!step(s,down,model,rects,padding,memory)){alive=false;break;}
                 if(s.count<s.points.size())s.points[s.count++]={s.x,s.y};
                 if(better(s,best))best=s;
                 if(alive)next.push_back(s);
@@ -190,9 +191,9 @@ public:
         }
         return arc;
     }
-    Prediction plan(float x,float y,bool grounded,bool held,PhysicsEstimate const& model,std::vector<Rect> const& all,float padding=0,MistakeMemory const* memory=nullptr,float bias=0,bool buffered=false)const{
-        auto up=branch(false,x,y,model.velocity,grounded,held,model,all,padding,memory,buffered);
-        auto down=branch(true,x,y,model.velocity,grounded,held,model,all,padding,memory,buffered);
+    Prediction plan(float x,float y,bool grounded,bool held,PhysicsEstimate const& model,std::vector<Rect> const& all,float padding=0,MistakeMemory const* memory=nullptr,float bias=0,bool buffered=false,int commitment=1)const{
+        auto up=branch(false,x,y,model.velocity,grounded,held,model,all,padding,memory,buffered,commitment);
+        auto down=branch(true,x,y,model.velocity,grounded,held,model,all,padding,memory,buffered,commitment);
         if(up.survived==down.survived)down.cost-=bias;
         bool press=better(down,up);auto const& a=press?down:up;auto const& b=press?up:down;
         Prediction p;p.held=press;p.valid=true;p.safeTicks=a.survived;p.rejectedTicks=b.survived;
@@ -285,18 +286,19 @@ class FlightPlanner {
         if(a.alive!=b.alive)return a.alive>b.alive;
         return a.cost<b.cost;
     }
-    static State branch(Mode mode,float x,float y,float v,float speed,bool flipped,bool button,bool first,float size,std::vector<Rect> const& rects,float rise,float fall,MistakeMemory const* memory){
+    static State branch(Mode mode,float x,float y,float v,float speed,bool flipped,bool button,bool first,float size,std::vector<Rect> const& rects,float rise,float fall,MistakeMemory const* memory,int commitment){
         float g=flipped?-1.f:1.f,half=(mode==Mode::Wave?5.f:10.f)*size;
         State init{x,y,v,0,button,0,{{x,y}}},best=init;
         std::vector<State> beam{init};
-        for(int j=0;j<horizon/stride&&!beam.empty();++j){
+        int stepSize=std::max(stride,std::clamp(commitment,1,24));
+        for(int j=0,spent=0;spent<horizon&&!beam.empty();++j,spent+=stepSize){
             std::vector<State> next;next.reserve(beam.size()*2);
             for(auto const& old:beam)for(bool hold:{false,true}){
                 if(j==0&&hold!=first)continue;
                 auto s=old;s.cost+=hold!=s.held?.16f:0;s.held=hold;
                 if(memory)s.cost+=memory->penalty(s.x,s.y,s.v,mode,false,flipped,hold)*1.8f;
                 bool alive=true;
-                for(int t=0;t<stride;++t){
+                for(int t=0;t<std::min(stepSize,horizon-spent);++t){
                     s.v=mode==Mode::Wave?(hold?1.f:-1.f)*speed*g*(size<.8f?2.f:1.f):
                         std::clamp(s.v+(hold?rise:-fall)*g,-2.4f,2.4f);
                     s.x+=speed;s.y+=s.v;float below=90,above=90;
@@ -330,10 +332,10 @@ class FlightPlanner {
         return best;
     }
 public:
-    static Prediction plan(Mode mode,float x,float y,float nativeV,float setting,bool flipped,bool held,float size,std::vector<Rect> const& rects,float rise=.075f,float fall=.055f,float bias=0,MistakeMemory const* memory=nullptr){
+    static Prediction plan(Mode mode,float x,float y,float nativeV,float setting,bool flipped,bool held,float size,std::vector<Rect> const& rects,float rise=.075f,float fall=.055f,float bias=0,MistakeMemory const* memory=nullptr,int commitment=1){
         float speed=PhysicsEstimate::speeds[PhysicsEstimate::band(setting)],v=std::clamp(nativeV*.25f,-3.f,3.f);
-        auto up=branch(mode,x,y,v,speed,flipped,held,false,size,rects,rise,fall,memory);
-        auto down=branch(mode,x,y,v,speed,flipped,held,true,size,rects,rise,fall,memory);
+        auto up=branch(mode,x,y,v,speed,flipped,held,false,size,rects,rise,fall,memory,commitment);
+        auto down=branch(mode,x,y,v,speed,flipped,held,true,size,rects,rise,fall,memory,commitment);
         if(up.alive==down.alive){down.cost-=std::clamp(bias,-12.f,12.f)*.6f;}
         bool press=better(down,up);auto& a=press?down:up;auto& b=press?up:down;
         Prediction p;p.valid=true;p.approximate=true;p.held=press;p.horizon=horizon;
@@ -376,12 +378,12 @@ public:
     void setDual(bool value){
         if(value==dualActive)return;dualActive=value;waveMotion.reset();resetAction();inCube=false;planning=false;planTick=-1;shipTick=-1;physics.reset();prediction={};secondaryPrediction={};pendingInteraction=0;actualOrbArmed=lastActualHeld=false;mistakes.begin();for(auto& m:dualMistakes)m.begin();
     }
-    bool driveDual(SensorMap const& map,std::array<DualBody,2> const& b,bool button,Tick tick,float percent){
+    bool driveDual(SensorMap const& map,std::array<DualBody,2> const& b,bool button,Tick tick,float percent,int commitment=1){
         setDual(true);noteBest(percent,tick);positive=percent+burstBonus;planning=true;current=b[0].mode;
-        if(planTick<0||tick-planTick>=8||!prediction.valid){
+        if(planTick<0||tick-planTick>=8||commitment>2||!prediction.valid){
             planTick=tick;++planned;float left=std::min(b[0].x,b[1].x),right=std::max(b[0].x,b[1].x);visible=map.nearby(left,55,right-left+260);
             float bias=0;for(unsigned i=0;i<2;++i){auto const& a=b[i];auto s=map.sample(a.x,a.y,a.nativeV,a.setting,a.ground,a.flipped,button,a.mode);bias+=dualMistakes[i].generalPenalty(s,false)-dualMistakes[i].generalPenalty(s,true);}
-            auto p=DualPlanner::plan(b,button,visible,&dualMistakes,bias);prediction=std::move(p.first);secondaryPrediction=std::move(p.second);
+            auto p=DualPlanner::plan(b,button,visible,&dualMistakes,bias,commitment);prediction=std::move(p.first);secondaryPrediction=std::move(p.second);
         }
         held=prediction.held;return held;
     }
@@ -389,7 +391,7 @@ public:
     void observeDual(unsigned i,Sense const& s,DualBody const& b,bool down,Tick tick){dualMistakes[i].observe(s,b.x,b.y,b.nativeV*.25f,b.ground,b.flipped,down,tick,prediction.valid?std::max(0,prediction.safeTicks-static_cast<int>(std::max<Tick>(0,tick-planTick)/2)):0);}
     void outcomeDual(unsigned i,float x,float y,Mode mode,Tick tick,bool won,unsigned cause,int object){dualMistakes[i].finish(x,y,mode,tick,won,cause,object);}
     void begin(bool partial=false){setDual(false);waveMotion.reset();for(auto& m:dualMistakes)m.begin();LocalLearner::begin(partial);mistakes.begin();physics.reset();prediction={};planTick=-1;shipTick=-1;inCube=false;planned=0;planning=false;familyX=-100000.f;visible.clear();activated.clear();pendingInteraction=0;pendingTick=-1;actualOrbArmed=lastActualHeld=false;}
-    bool drive(SensorMap const& map,Sense const& s,float x,float y,bool ground,bool flipped,bool button,Tick tick,float percent,float nativeVelocity,float nativeSpeed,float vehicleSize=1.f){
+    bool drive(SensorMap const& map,Sense const& s,float x,float y,bool ground,bool flipped,bool button,Tick tick,float percent,float nativeVelocity,float nativeSpeed,float vehicleSize=1.f,int commitment=1){
         setDual(false);
         bool cube=s.mode==Mode::Cube;
         if(!cube){
@@ -407,12 +409,12 @@ public:
                     }
                     if(tick>shipTick){shipTick=tick;shipLastV=vv;shipLastHeld=button;}
                 }
-                if(planTick<0||tick-planTick>=(s.mode==Mode::Wave?2:8)||!prediction.valid){
+                if(planTick<0||tick-planTick>=(s.mode==Mode::Wave?2:8)||commitment>2||!prediction.valid){
                     planTick=tick;
                     float bias=binaryTransferBias(s)
                         +mistakes.generalPenalty(s,false)-mistakes.generalPenalty(s,true);
-                    if(s.mode==Mode::Wave)prediction=WavePlanner::plan(x,y,waveMotion.speed,waveMotion.ratio,flipped,button,vehicleSize,waveMotion.age(tick),visible,&mistakes,bias);
-                    else prediction=FlightPlanner::plan(s.mode,x,y,nativeVelocity,nativeSpeed,flipped,button,vehicleSize,visible,shipRise,shipFall,bias,&mistakes);
+                    if(s.mode==Mode::Wave)prediction=WavePlanner::plan(x,y,waveMotion.speed,waveMotion.ratio,flipped,button,vehicleSize,waveMotion.age(tick),visible,&mistakes,bias,commitment);
+                    else prediction=FlightPlanner::plan(s.mode,x,y,nativeVelocity,nativeSpeed,flipped,button,vehicleSize,visible,shipRise,shipFall,bias,&mistakes,commitment);
                 }
                 held=prediction.held;return held;
             }
@@ -433,7 +435,7 @@ public:
         if(planning&&!wasPlanning){resetAction();running=true;nextDecision=tick;}
         noteBest(percent,tick);positive=percent+burstBonus;
         if(!planning)return LocalLearner::decide(s,x,tick,percent);
-        if(planTick<0||tick-planTick>=(s.interactiveDistance<25.f?2:4)){
+        if(planTick<0||tick-planTick>=(s.interactiveDistance<25.f?2:4)||commitment>2){
             auto model=physics;model.floor*=g;model.velocity*=g;model.flipped=flipped;planTick=tick;++planned;
             visible=map.nearby(x,50,std::max(230.f,model.speed*(CubePlanner::horizonTicks+5.f)+35.f));
             float nextX=1e9f;unsigned kind=0;
@@ -453,7 +455,7 @@ public:
                 +mistakes.generalPenalty(s,false)-mistakes.generalPenalty(s,true);
             auto remaining=visible;
             std::erase_if(remaining,[&](auto const& r){return r.identity&&activated.contains(r.identity);});
-            prediction=planner.plan(x,y,ground,button,model,remaining,pad,&mistakes,bias,actualOrbArmed);
+            prediction=planner.plan(x,y,ground,button,model,remaining,pad,&mistakes,bias,actualOrbArmed,commitment);
 
         }
         held=prediction.held;current=s.mode;return held;
