@@ -75,6 +75,9 @@ struct Prediction{
     std::vector<PPoint> path,rejected,ballistic;
     float jumpHeight=0,jumpRange=0;
 };
+}
+#include "DualPlanner.hpp"
+namespace dash {
 class CubePlanner{
     static constexpr int stride=2,horizon=180,beamWidth=16,segments=horizon/stride;
     struct State{
@@ -356,6 +359,9 @@ class PredictLearner : public LocalLearner {
     static unsigned pattern(Rect const& r){return (r.top-r.bottom>35?3:0)+(r.right-r.left>65?2:r.right-r.left>32?1:0);}
 public:
     TeachingMemory teacher;
+    std::array<MistakeMemory,2> dualMistakes;
+    Prediction secondaryPrediction;
+    bool dualActive=false;
     MistakeMemory mistakes;
     PhysicsEstimate physics;
     Prediction prediction;
@@ -363,8 +369,23 @@ public:
     bool planning=false;
     std::vector<Rect> visible;
     explicit PredictLearner(std::uint32_t seed=std::random_device{}()):LocalLearner(seed){}
-    void begin(bool partial=false){LocalLearner::begin(partial);mistakes.begin();physics.reset();prediction={};planTick=-1;shipTick=-1;inCube=false;planned=0;planning=false;familyX=-100000.f;visible.clear();activated.clear();pendingInteraction=0;pendingTick=-1;}
+    void setDual(bool value){
+        if(value==dualActive)return;dualActive=value;resetAction();inCube=false;planning=false;planTick=-1;shipTick=-1;physics.reset();prediction={};secondaryPrediction={};pendingInteraction=0;mistakes.begin();for(auto& m:dualMistakes)m.begin();
+    }
+    bool driveDual(SensorMap const& map,std::array<DualBody,2> const& b,bool button,Tick tick,float percent){
+        setDual(true);noteBest(percent,tick);positive=percent+burstBonus;planning=true;current=b[0].mode;
+        if(planTick<0||tick-planTick>=8||!prediction.valid){
+            planTick=tick;++planned;float left=std::min(b[0].x,b[1].x),right=std::max(b[0].x,b[1].x);visible=map.nearby(left,55,right-left+260);
+            auto p=DualPlanner::plan(b,button,visible,&dualMistakes);prediction=std::move(p.first);secondaryPrediction=std::move(p.second);
+        }
+        held=prediction.held;return held;
+    }
+    void selectDual(bool down){for(auto p:{&prediction,&secondaryPrediction})if(p->valid&&p->held!=down){std::swap(p->path,p->rejected);std::swap(p->safeTicks,p->rejectedTicks);p->held=down;}held=down;}
+    void observeDual(unsigned i,Sense const& s,DualBody const& b,bool down,Tick tick){dualMistakes[i].observe(s,b.x,b.y,b.nativeV*.25f,b.ground,b.flipped,down,tick,prediction.valid?std::max(0,prediction.safeTicks-static_cast<int>(std::max<Tick>(0,tick-planTick)/2)):0);}
+    void outcomeDual(unsigned i,float x,float y,Mode mode,Tick tick,bool won,unsigned cause,int object){dualMistakes[i].finish(x,y,mode,tick,won,cause,object);}
+    void begin(bool partial=false){setDual(false);for(auto& m:dualMistakes)m.begin();LocalLearner::begin(partial);mistakes.begin();physics.reset();prediction={};planTick=-1;shipTick=-1;inCube=false;planned=0;planning=false;familyX=-100000.f;visible.clear();activated.clear();pendingInteraction=0;pendingTick=-1;}
     bool drive(SensorMap const& map,Sense const& s,float x,float y,bool ground,bool flipped,bool button,Tick tick,float percent,float nativeVelocity,float nativeSpeed,float vehicleSize=1.f){
+        setDual(false);
         bool cube=s.mode==Mode::Cube&&!flipped;
         if(!cube){
             if(inCube){resetAction();running=true;nextDecision=tick;held=false;physics.reset();pendingInteraction=0;}
@@ -478,9 +499,10 @@ public:
         positive=std::max(0.f,score.percent)+burstBonus+(won?(segmentRun?5.f:15.f):0.f);
         return improved;
     }
-    void abort(){LocalLearner::abort();mistakes.begin();physics.reset();prediction={};planning=false;}
+    void abort(){setDual(false);LocalLearner::abort();mistakes.begin();physics.reset();prediction={};planning=false;}
     bool save(std::filesystem::path const& path)const{
         if(!LocalLearner::save(path)||!mistakes.save(path))return false;
+        for(unsigned i=0;i<2;++i){auto p=path;p+=i?".dual2":".dual1";if(!dualMistakes[i].save(p))return false;}
         auto teachPath=path;teachPath+=".teach";if(!teacher.save(teachPath))return false;
         auto target=path;target+=".physics";auto tmp=target;tmp+=".tmp";auto backup=target;backup+=".bak";
         std::ofstream out(tmp,std::ios::trunc);if(!out)return false;
@@ -494,6 +516,7 @@ public:
     }
     bool load(std::filesystem::path const& path){
         if(!LocalLearner::load(path)||!mistakes.load(path))return false;
+        for(unsigned i=0;i<2;++i){auto p=path;p+=i?".dual2":".dual1";if(!dualMistakes[i].load(p))return false;}
         auto teachPath=path;teachPath+=".teach";if(!teacher.load(teachPath))return false;
         auto target=path;target+=".physics";std::ifstream in(target);
         if(!in)return !std::filesystem::exists(target);

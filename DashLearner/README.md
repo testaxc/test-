@@ -1,4 +1,4 @@
-# Dash Learner v0.6.7 — Geode source
+# Dash Learner v0.6.8 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -70,3 +70,12 @@ Manual failed cube jumps no longer become positive demonstrations simply because
 
 ## v0.6.7 — Interactives
 Orbs, pads, and portals are indexed separately from solids/hazards. The overlay identifies their activation rectangles in yellow, with purple saved demonstration samples. The normal-gravity cube beam search simulates optional yellow/pink/red/black orbs and automatic yellow/pink/red pads using provisional impulse estimates. Gravity, dash, teleport, spider and trigger interactions and portals are recognised but not simulated; the game still executes them natively. Existing save keys are unchanged outside nearby interaction contexts.
+
+## v0.6.8 — Shared-input duals
+
+- Dual portals no longer stop training or teaching. True two-player input and platformer remain unsupported.
+- V3 uses a shared-action beam planner for both avatars, including separate modes, gravity, velocity, size and solid/hazard collision checks. One press/release is synchronized to both native players. Other models continue using their original first-player policy with shared input.
+- Teaching matches both avatars' states; solo examples never match dual examples. Old teaching saves load automatically; new dual lessons use DASHTEACH3. Do not downgrade after writing new lessons without backing up sessions.
+- Dual death history records the affected avatar, with separate mistake files for each. Session clearing also clears those files.
+- Visuals display both paths and joint estimated survival. The dual model is approximate, especially portals, interactives and gravity transitions within the predicted horizon: it replans using actual game state rather than claiming exact physics.
+- Standalone regression tests include mirrored dual balls and joint demonstration persistence. In-game Windows verification is still required.

@@ -46,7 +46,7 @@ public:
             if(mode!=-1&&mode!=m)return;
             bases.push_back(brain);bases.push_back(history);
             if(m>=2){auto q=brain;q+=".general";bases.push_back(q);}
-            if(m==3){auto q=brain;q+=".physics";bases.push_back(q);q=brain;q+=".teach";bases.push_back(q);q=brain;q+=".mistakes";bases.push_back(q);}
+            if(m==3){auto q=brain;q+=".physics";bases.push_back(q);q=brain;q+=".teach";bases.push_back(q);q=brain;q+=".mistakes";bases.push_back(q);q=brain;q+=".dual1.mistakes";bases.push_back(q);q=brain;q+=".dual2.mistakes";bases.push_back(q);}
         };
         add(0,p.timing,p.timingHistory);add(1,p.neuro,p.neuroHistory);add(2,p.local,p.localHistory);add(3,p.predict,p.predictHistory);
         std::vector<std::filesystem::path> files;

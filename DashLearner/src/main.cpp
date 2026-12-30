@@ -45,7 +45,8 @@ class $modify(DashLearnerLayer, PlayLayer) {
         unsigned slot=1;
         std::uint64_t neuroRun=0,timingRun=0,localRun=0,predictRun=0;
         unsigned training=3; // 0 Timing, 1 Neuro V1, 2 Local reward V2, 3 Predictive V3
-        bool armed=false, ready=false, held=false;
+        bool armed=false, ready=false, held=false,dualHeld=false,resolvingDeath=false,deathRecorded=false;
+        PlayerObject* dualTarget=nullptr;
         dash::Tick origin=0, tick=0;
         double elapsed=0, hudDelay=0;
         float peak=0,startPercent=0;
@@ -61,7 +62,8 @@ class $modify(DashLearnerLayer, PlayLayer) {
         float teachReached=0;
         struct VisualSnapshot {
             bool valid=false,planning=false,held=false,manual=false,demo=false;
-            CCPoint pos{};
+            CCPoint pos{},pos2{};
+            bool dual=false;dash::Mode mode2=dash::Mode::Cube;dash::Prediction second;
             dash::Prediction prediction;
             dash::PhysicsEstimate physics;
             dash::Mode mode=dash::Mode::Cube;
@@ -141,8 +143,9 @@ class $modify(DashLearnerLayer, PlayLayer) {
         auto f=m_fields.self();dash::Trial t;
         t.attempt=f->training==3?f->predict.attempts:f->training==2?f->local.attempts:f->training==1?f->neuro.attempts:f->learner.attempts;
         t.percent=std::clamp(f->peak,0.f,100.f);t.runKind=f->runKind;t.startPercent=f->startPercent;t.seconds=f->elapsed;
-        t.mode=playerMode();t.held=f->held;t.inputs=f->pulses;
+        t.mode=playerMode(player);t.dual=sharedDual();t.player=player==m_player2?2:1;t.held=f->held;t.inputs=f->pulses;
         t.hazard=f->training!=0?f->sense.hazardDistance:300.f;
+        if(t.dual&&player==m_player2&&f->training!=0)t.hazard=sample(body(player),f->held).hazardDistance;
         if(player){auto pos=player->getPosition();t.x=pos.x;t.y=pos.y;
             t.velocity=static_cast<float>(player->m_yVelocity);t.grounded=player->m_isOnGround;t.flipped=player->m_isUpsideDown;}
         if(complete)t.outcome=dash::Outcome::Complete;
@@ -160,8 +163,9 @@ class $modify(DashLearnerLayer, PlayLayer) {
     }
     bool running(){auto f=m_fields.self();return f->training==3?f->predict.running:f->training==2?f->local.running:f->training==1?f->neuro.running:f->learner.running;}
     void abortEpisode(){auto f=m_fields.self();f->learner.abort();f->neuro.abort();f->local.abort();f->predict.abort();}
-    dash::Mode playerMode() {
-        auto p=m_player1;
+    bool sharedDual(){return m_gameState.m_isDualMode&&m_player1&&m_player2&&m_levelSettings&&!m_levelSettings->m_twoPlayerMode;}
+    dash::Mode playerMode(){return playerMode(m_player1);}
+    dash::Mode playerMode(PlayerObject* p) {
         if(!p)return dash::Mode::Cube;
         if(p->m_isShip)return dash::Mode::Ship;
         if(p->m_isBall)return dash::Mode::Ball;
@@ -269,17 +273,22 @@ class $modify(DashLearnerLayer, PlayLayer) {
 
     void sendButton(bool down) {
         auto f=m_fields.self();
-        if(f->held==down)return;
+        PlayerObject* second=sharedDual()?m_player2:nullptr;
+        if(f->dualTarget!=second){
+            if(f->dualHeld&&f->dualTarget&&f->dualTarget==m_player2)m_player2->releaseButton(PlayerButton::Jump);
+            f->dualHeld=false;f->dualTarget=second;
+        }
         if(!m_player1){f->held=false;return;}
-        if(down){
-            if(m_player1->m_isDead)return;
-            // Direct native player command, avoiding the game-layer P1/P2 routing
-            // and the queued-input path that could discard render-frame commands.
-            m_player1->pushButton(PlayerButton::Jump);
-            f->held=true;++f->pulses;
-        }else{
-            m_player1->releaseButton(PlayerButton::Jump);
-            f->held=false;
+        if(m_player1->m_isDead||(second&&second->m_isDead))down=false;
+        if(f->held!=down){
+            if(down){m_player1->pushButton(PlayerButton::Jump);++f->pulses;}
+            else m_player1->releaseButton(PlayerButton::Jump);
+            f->held=down;
+        }
+        if(second&&f->dualHeld!=down){
+            if(down)second->pushButton(PlayerButton::Jump);
+            else second->releaseButton(PlayerButton::Jump);
+            f->dualHeld=down;
         }
     }
 
@@ -325,6 +334,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(v2&&!f->teaching&&f->message=="TRAINING"&&v.importedCount())title=fmt::format("S{} | {} | {} shared",f->slot,trainingLabel(),v.importedCount());
         if(f->training==3&&!f->teaching&&f->predict.mistakes.size()&&f->message=="TRAINING")
             title=fmt::format("S{} | V3 | {} lessons / {} fixes",f->slot,f->predict.mistakes.size(),f->predict.mistakes.corrections);
+        if(f->training==3&&sharedDual()&&!f->teaching&&f->message=="TRAINING")title=fmt::format("S{} | V3 DUAL | {} lessons",f->slot,f->predict.dualMistakes[0].size()+f->predict.dualMistakes[1].size());
         if(f->runKind&&!f->teaching)title=fmt::format("S{} | {} | {:.1f}% START",f->slot,f->runKind==1?"PRACTICE":"STARTPOS",f->startPercent);
         if(v2&&!f->teaching&&v.burstActive(f->tick))title=fmt::format("S{} | NEW BEST +20",f->slot);
         f->title->setColor(v2&&!f->teaching&&v.burstActive(f->tick)?ccColor3B{255,208,70}:ccColor3B{126,230,157});
@@ -341,7 +351,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             fmt::format("{:.2f}s / {:.2f}s",f->elapsed,last.seconds),
             fmt::format("{}",f->pulses),
             distance,
-            fmt::format("{} / {}",f->teaching?(f->manualHeld?"MANUAL HOLD":"MANUAL UP"):f->demonstrating?(f->held?"DEMO HOLD":"DEMO UP"):f->training==3&&f->predict.planning?(f->held?"PLAN HOLD":"PLAN UP"):v2?dash::actionName(v.action):f->held?"HOLD":"UP",dash::modeName(playerMode())),
+            fmt::format("{} / {}",f->teaching?(f->manualHeld?"MANUAL HOLD":"MANUAL UP"):f->demonstrating?(f->held?"DEMO HOLD":"DEMO UP"):f->training==3&&f->predict.planning?(f->held?"PLAN HOLD":"PLAN UP"):v2?dash::actionName(v.action):f->held?"HOLD":"UP",sharedDual()?fmt::format("DUAL {}/{}",dash::modeName(playerMode()),dash::modeName(playerMode(m_player2))):std::string(dash::modeName(playerMode()))),
             v2?fmt::format("+{:.1f} / -{:.1f}",v.positive,v.negative):std::string("-")
         };
         if(f->runKind&&!f->teaching)rows[2]=fmt::format("{:.1f}% (+{:.1f})",f->peak,runProgress());
@@ -354,9 +364,19 @@ class $modify(DashLearnerLayer, PlayLayer) {
     }
 
     bool isTeaching(){return m_fields->teaching;}
+    dash::DualBody body(PlayerObject* player){
+        auto p=player->getPosition();
+        return {p.x,p.y,static_cast<float>(player->m_yVelocity),player->m_playerSpeed,player->m_vehicleSize,playerMode(player),player->m_isOnGround,player->m_isUpsideDown};
+    }
+    dash::Sense sample(dash::DualBody const& b,bool held){return m_fields->sensors.sample(b.x,b.y,b.nativeV,b.setting,b.ground,b.flipped,held,b.mode);}
     dash::Example manualState(bool held){
-        auto p=m_player1->getPosition();
-        return {p.x,p.y,static_cast<float>(m_player1->m_yVelocity),playerMode(),m_player1->m_isOnGround,m_player1->m_isUpsideDown,held};
+        auto b=body(m_player1);dash::Example e{b.x,b.y,b.nativeV,b.mode,b.ground,b.flipped,held};
+        if(sharedDual()){auto q=body(m_player2);e.dual=true;e.x2=q.x;e.y2=q.y;e.vy2=q.nativeV;e.mode2=q.mode;e.ground2=q.ground;e.flipped2=q.flipped;}
+        return e;
+    }
+    void observeDual(bool down,dash::Tick tick){
+        auto f=m_fields.self();std::array<dash::DualBody,2> b{body(m_player1),body(m_player2)};
+        for(unsigned i=0;i<2;++i)f->predict.observeDual(i,sample(b[i],down),b[i],down,tick);
     }
     void commitTeaching(bool complete=false){
         auto f=m_fields.self();
@@ -369,7 +389,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
     }
     void beginTeachingSegment(){
         auto f=m_fields.self();
-        f->predict.teacher.clearPending();f->predict.clearDemo();f->predict.mistakes.begin();f->manualHeld=false;f->demonstrating=false;
+        f->deathRecorded=false;f->predict.setDual(false);f->predict.teacher.clearPending();f->predict.clearDemo();f->predict.mistakes.begin();f->manualHeld=false;f->demonstrating=false;
         f->predict.physics.reset();f->predict.prediction={};f->predict.planning=false;
         f->teachReached=m_player1?m_player1->getPositionX():0.f;
         f->origin=static_cast<dash::Tick>(m_gameState.m_currentProgress);
@@ -392,14 +412,14 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(!f->ready||!f->teaching||m_isPaused||!m_player1||m_player1->m_isDead||button!=static_cast<int>(PlayerButton::Jump))return;
         if(down&&!f->manualHeld)++f->pulses;
         f->manualHeld=down;
-        auto e=manualState(down);f->teachReached=std::max(f->teachReached,e.x);f->predict.teacher.observe(e);
+        f->predict.setDual(sharedDual());auto e=manualState(down);f->teachReached=std::max(f->teachReached,e.x);f->predict.teacher.observe(e);
         auto tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
         auto sense=f->sensors.sample(e.x,e.y,e.vy,m_player1->m_playerSpeed,e.ground,e.flipped,e.held,e.mode);
-        f->predict.mistakes.observe(sense,e.x,e.y,e.vy*.25f,e.ground,e.flipped,e.held,tick,0);
+        if(e.dual)observeDual(down,tick);else f->predict.mistakes.observe(sense,e.x,e.y,e.vy*.25f,e.ground,e.flipped,e.held,tick,0);
     }
     void beginTrainingSegment(){
         auto f=m_fields.self();
-        f->runKind=runKind();f->needSegment=false;
+        f->runKind=runKind();f->needSegment=false;f->deathRecorded=false;
         f->origin=static_cast<dash::Tick>(m_gameState.m_currentProgress);
         f->startTime=static_cast<double>(m_attemptTime);
         f->startPercent=f->runKind?std::clamp(static_cast<float>(getCurrentPercent()),0.f,100.f):0.f;
@@ -430,16 +450,18 @@ class $modify(DashLearnerLayer, PlayLayer) {
         auto f=m_fields.self();
         if(!f->ready||dt<=0||m_isPaused)return;
         if(f->teaching){
-            if(!eligible()||m_gameState.m_isDualMode){stopTeaching();return;}
-            if(!m_player1||m_player1->m_isDead)return;
-            auto e=manualState(f->manualHeld);f->teachReached=std::max(f->teachReached,e.x);
+            if(!eligible()){stopTeaching();return;}
+            if(!m_player1||m_player1->m_isDead||(sharedDual()&&m_player2->m_isDead))return;
+            f->predict.setDual(sharedDual());auto e=manualState(f->manualHeld);f->teachReached=std::max(f->teachReached,e.x);
             f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
             f->elapsed=std::max(0.,static_cast<double>(m_attemptTime)-f->startTime);f->peak=std::max(f->peak,static_cast<float>(getCurrentPercent()));
             f->predict.teacher.observe(e);
             f->sense=f->sensors.sample(e.x,e.y,e.vy,m_player1->m_playerSpeed,e.ground,e.flipped,e.held,e.mode);
-            f->predict.observeDemo(f->sense,e.x,f->tick,e.held);
-            f->predict.mistakes.observe(f->sense,e.x,e.y,e.vy*.25f,e.ground,e.flipped,e.held,f->tick,0);
-            if(e.mode==dash::Mode::Cube&&!e.flipped)f->predict.physics.observe(e.x,e.y,e.ground,e.held,f->tick,e.vy,m_player1->m_playerSpeed);
+            if(e.dual)observeDual(e.held,f->tick);else {
+                f->predict.observeDemo(f->sense,e.x,f->tick,e.held);
+                f->predict.mistakes.observe(f->sense,e.x,e.y,e.vy*.25f,e.ground,e.flipped,e.held,f->tick,0);
+                if(e.mode==dash::Mode::Cube&&!e.flipped)f->predict.physics.observe(e.x,e.y,e.ground,e.held,f->tick,e.vy,m_player1->m_playerSpeed);
+            }
 
             return;
         }
@@ -450,12 +472,26 @@ class $modify(DashLearnerLayer, PlayLayer) {
             if(partialMode()){abortEpisode();sendButton(false);beginTrainingSegment();}
             else{stopTraining("Restart normal run");return;}
         }
-        if(!eligible() || m_gameState.m_isDualMode){stopTraining("Unsupported mode");return;}
-        if(!m_player1 || m_player1->m_isDead){sendButton(false);return;}
+        if(!eligible()){stopTraining("Unsupported mode");return;}
+        if(!m_player1 || m_player1->m_isDead||(sharedDual()&&m_player2->m_isDead)){sendButton(false);return;}
         f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
         f->elapsed=std::max(0.,static_cast<double>(m_attemptTime)-f->startTime);
         f->peak=std::max(f->peak,static_cast<float>(getCurrentPercent()));
-        if(f->training==3){
+        if(f->training==3&&sharedDual()){
+            std::array<dash::DualBody,2> b{body(m_player1),body(m_player2)};
+            f->sense=sample(b[0],f->held);
+            bool decision=f->predict.driveDual(f->sensors,b,f->held,f->tick,runProgress());
+            auto advised=f->predict.teacher.advise(manualState(f->held));
+            auto& pred=f->predict.prediction;
+            if(advised&&*advised!=decision){
+                float plannedRisk=0,demoRisk=0;
+                for(unsigned i=0;i<2;++i){auto const& p=b[i];auto& mem=f->predict.dualMistakes[i];plannedRisk+=mem.penalty(p.x,p.y,p.nativeV*.25f,p.mode,p.ground,p.flipped,decision);demoRisk+=mem.penalty(p.x,p.y,p.nativeV*.25f,p.mode,p.ground,p.flipped,*advised);}
+                if((pred.safeTicks>=12&&pred.rejectedTicks<12)||demoRisk>plannedRisk+1.6f)advised.reset();
+            }
+            f->demonstrating=advised.has_value();
+            if(advised){decision=*advised;f->predict.selectDual(decision);}
+            observeDual(decision,f->tick);sendButton(decision);
+        }else if(f->training==3){
             auto mode=playerMode();auto p=m_player1->getPosition();
             f->sense=f->sensors.sample(p.x,p.y,static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,mode);
             auto decision=f->predict.drive(f->sensors,f->sense,p.x,p.y,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,f->tick,runProgress(),static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed,m_player1->m_vehicleSize);
@@ -514,7 +550,18 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(!f->sensors.size())indexSensors();
         snap.rects=f->sensors.nearby(snap.pos.x,70,440);
         snap.mode=playerMode();
-        snap.memories=v.teacher.nearby(snap.pos.x,snap.mode,m_player1->m_isUpsideDown);
+        snap.dual=sharedDual();snap.second={};
+        snap.memories=v.teacher.nearby(snap.pos.x,snap.mode,m_player1->m_isUpsideDown,snap.dual);
+        if(snap.dual){
+            snap.pos2=m_player2->getPosition();snap.mode2=playerMode(m_player2);
+            float left=std::min(snap.pos.x,snap.pos2.x),right=std::max(snap.pos.x,snap.pos2.x);
+            snap.rects=f->sensors.nearby(left,70,right-left+440);
+            if(v.dualActive&&v.prediction.valid&&!f->teaching){snap.second=v.secondaryPrediction;return;}
+            auto plan=dash::DualPlanner::plan({body(m_player1),body(m_player2)},snap.held,snap.rects);
+            snap.prediction=std::move(plan.first);snap.second=std::move(plan.second);
+            if(snap.prediction.held!=snap.held)for(auto p:{&snap.prediction,&snap.second}){std::swap(p->path,p->rejected);std::swap(p->safeTicks,p->rejectedTicks);p->held=snap.held;}
+            return;
+        }
         if(!snap.planning||!snap.prediction.valid){
             snap.prediction=dash::ModeTrajectory::preview(snap.mode,snap.pos.x,snap.pos.y,
                 static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed,
@@ -564,7 +611,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         unsigned labels=0,rectCount=0;std::vector<CCPoint> usedLabels;
         for(auto const& r:v.rects){
             if(rectCount>=30)break;
-            if(r.right<pos.x-70||r.left>pos.x+440||r.top<pos.y-155||r.bottom>pos.y+180)continue;
+            if(r.right<(v.dual?std::min(pos.x,v.pos2.x):pos.x)-70||r.left>(v.dual?std::max(pos.x,v.pos2.x):pos.x)+440||r.top<(v.dual?std::min(pos.y,v.pos2.y):pos.y)-155||r.bottom>(v.dual?std::max(pos.y,v.pos2.y):pos.y)+180)continue;
             auto a=project(r.left,r.bottom),b=project(r.right,r.top);
             if(std::max(a.x,b.x)<-8||std::min(a.x,b.x)>screen.width+8||std::max(a.y,b.y)<-8||std::min(a.y,b.y)>screen.height+8)continue;
             ++rectCount;
@@ -609,15 +656,17 @@ class $modify(DashLearnerLayer, PlayLayer) {
             path(v.prediction.rejected,v.prediction.rejectedTicks>=v.prediction.horizon?ccColor3B{95,153,220}:red);
             path(v.prediction.path,v.prediction.safeTicks>=v.prediction.horizon?green:red);
         }
+        if(v.dual&&v.second.valid){path(v.second.rejected,{95,153,220});path(v.second.path,v.second.safeTicks>=v.second.horizon?ccColor3B{75,220,255}:red);}
         // Purple ticks are actual saved demonstration samples, never invented
         // connections between different runs. Longer ticks mean held input.
-        for(auto const& e:v.memories){float h=e.held?3.f:1.4f;line(e.x,e.y-h,e.x,e.y+h,purple,1.3f);}
+        for(auto const& e:v.memories){float h=e.held?3.f:1.4f;line(e.x,e.y-h,e.x,e.y+h,purple,1.3f);if(e.dual)line(e.x2,e.y2-h,e.x2,e.y2+h,purple,1.3f);}
         // Never wipe geometry in bulk: only hide surplus primitives after writing.
         for(std::size_t i=used;i<f->visualLines.size();++i)f->visualLines[i]->setVisible(false);
         for(std::size_t i=labels;i<f->visualLabels.size();++i)f->visualLabels[i]->setVisible(false);
         auto labelPos=project(pos.x,pos.y);labelPos.x=std::clamp(labelPos.x,100.f,std::max(100.f,screen.width-100.f));labelPos.y=std::clamp(labelPos.y+44.f,15.f,screen.height-16.f);
         f->brainLabel->setPosition(labelPos);
-        if(v.prediction.approximate)f->brainLabel->setString(fmt::format("{} {} | {} {}t / {} {}t",dash::modeName(v.mode),v.planning?"PLAN EST":"EST",v.held?"HOLD":"UP",v.prediction.safeTicks,v.held?"UP":"HOLD",v.prediction.rejectedTicks).c_str());
+        if(v.dual)f->brainLabel->setString(fmt::format("DUAL {}/{} | {} | BOTH {}t",dash::modeName(v.mode),dash::modeName(v.mode2),v.held?"HOLD":"UP",v.prediction.safeTicks).c_str());
+        else if(v.prediction.approximate)f->brainLabel->setString(fmt::format("{} {} | {} {}t / {} {}t",dash::modeName(v.mode),v.planning?"PLAN EST":"EST",v.held?"HOLD":"UP",v.prediction.safeTicks,v.held?"UP":"HOLD",v.prediction.rejectedTicks).c_str());
         else f->brainLabel->setString(fmt::format("{} {} | {}t | H {:.0f}u W {:.0f}u | J {:.2f} G {:.3f}",v.manual?"TEACH":v.demo?"DEMO":v.planning?"PLAN":"SENSOR",v.held?"HOLD":"UP",v.prediction.safeTicks,v.physics.jump*v.physics.jump/(2*v.physics.gravity),2*v.physics.jump/v.physics.gravity*v.physics.speed,v.physics.jump,v.physics.gravity).c_str());
     }
     void postUpdate(float dt) {
@@ -634,28 +683,27 @@ class $modify(DashLearnerLayer, PlayLayer) {
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         auto f=m_fields.self();
-        bool candidate=f->ready && running() && player && player==m_player1 && !player->m_isDead;
+        if(f->resolvingDeath){PlayLayer::destroyPlayer(player,object);return;}
+        bool dual=sharedDual();unsigned who=player==m_player2?1:0;
+        bool candidate=f->ready&&!f->deathRecorded&&(running()||f->teaching)&&player&&(player==m_player1||(dual&&player==m_player2))&&!player->m_isDead;
         if(candidate){
             f->peak=std::max(f->peak,static_cast<float>(getCurrentPercent()));
             f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
             f->elapsed=std::max(0.,static_cast<double>(m_attemptTime)-f->startTime);
         }
         auto trial=candidate?captureTrial(player,object,false):dash::Trial{};
-        PlayLayer::destroyPlayer(player,object);
-        if(f->teaching&&player==m_player1&&player&&player->m_isDead){
-            auto p=player->getPosition();
-            f->predict.outcome(p.x,p.y,playerMode(),
-                std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin),
-                false,2,-1);
-            commitTeaching();persist();
+        f->resolvingDeath=true;PlayLayer::destroyPlayer(player,object);f->resolvingDeath=false;
+        if(!candidate||!(player->m_isDead||(m_player1&&m_player1->m_isDead)||(dual&&m_player2&&m_player2->m_isDead)))return;
+        f->deathRecorded=true;
+        if(f->training==3){
+            if(dual)f->predict.outcomeDual(who,trial.x,trial.y,trial.mode,f->tick,false,static_cast<unsigned>(trial.outcome),trial.objectId);
+            else f->predict.outcome(trial.x,trial.y,trial.mode,f->tick,false,static_cast<unsigned>(trial.outcome),trial.objectId);
         }
-        if(candidate && player->m_isDead && running()){
+        if(f->teaching){commitTeaching();persist();}
+        if(running()){
             sendButton(false);
-            if(f->training==3)f->predict.outcome(trial.x,trial.y,trial.mode,f->tick,false,static_cast<unsigned>(trial.outcome),trial.objectId);
-            bool improved=finishEpisode(false,trial.x);
-            recordTrial(trial);
-            f->message=improved?"NEW BEST":"RETRYING";
-            persist();refreshHud();
+            bool improved=finishEpisode(false,m_player1?m_player1->getPositionX():trial.x);
+            recordTrial(trial);f->message=improved?"NEW BEST":"RETRYING";persist();refreshHud();
         }
     }
 
@@ -665,7 +713,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             f->peak=100;f->elapsed=std::max(0.,static_cast<double>(m_attemptTime)-f->startTime);
             f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
             auto trial=captureTrial(m_player1,nullptr,true);
-            sendButton(false);if(f->training==3)f->predict.outcome(trial.x,trial.y,trial.mode,f->tick,true,3,-1);finishEpisode(true,trial.x);recordTrial(trial);
+            sendButton(false);if(f->training==3){if(sharedDual()){for(unsigned i=0;i<2;++i){auto b=body(i?m_player2:m_player1);f->predict.outcomeDual(i,b.x,b.y,b.mode,f->tick,true,3,-1);}}else f->predict.outcome(trial.x,trial.y,trial.mode,f->tick,true,3,-1);}finishEpisode(true,trial.x);recordTrial(trial);
             f->armed=false;f->message=f->runKind?"SEGMENT COMPLETE":"COMPLETE";persist();refreshHud();
         }
         if(f->teaching){commitTeaching(true);f->teaching=false;}
@@ -745,7 +793,7 @@ class HistoryPopup : public geode::Popup {
         if(t.runKind)detail1->setString(fmt::format("#{} | {} {:.1f} -> {:.1f}% | {}",t.attempt,t.runKind==1?"Practice":"StartPos",t.startPercent,t.percent,dash::outcomeName(t.outcome)).c_str());
         else detail1->setString(fmt::format("#{} | {:.2f}% | {} | Object {}",t.attempt,t.percent,dash::outcomeName(t.outcome),id).c_str());
         auto c=color(t.outcome);detail1->setColor({static_cast<GLubyte>(c.r*255),static_cast<GLubyte>(c.g*255),static_cast<GLubyte>(c.b*255)});
-        detail2->setString(fmt::format("{} | {} | {} | {} inputs | {:.2f}s",dash::modeName(t.mode),t.held?"HOLD":"RELEASE",t.grounded?"Ground":"Air",t.inputs,t.seconds).c_str());
+        detail2->setString(fmt::format("{} | {} | {} | {} inputs | {:.2f}s",t.dual?fmt::format("P{} {}",t.player,dash::modeName(t.mode)):std::string(dash::modeName(t.mode)),t.held?"HOLD":"RELEASE",t.grounded?"Ground":"Air",t.inputs,t.seconds).c_str());
         detail3->setString(fmt::format("X {:.0f} | Y {:.0f} | VY {:.2f} | Gravity {}",t.x,t.y,t.velocity,t.flipped?"Up":"Down").c_str());
         if(detail4)detail4->setString(fmt::format("Reward +{:.1f} | Penalty -{:.1f}",t.reward,t.penalty).c_str());
         for(auto label:{detail1,detail2,detail3}){

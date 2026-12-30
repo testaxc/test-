@@ -3,7 +3,7 @@
   "gd": {"win": "2.2081"},
   "id": "ccoil.dashlearner",
   "name": "Dash Learner",
-  "version": "v0.6.7",
+  "version": "v0.6.8",
   "developer": "C_Coil",
-  "description": "Interactive sensing, approximate cube orb/pad planning, and yellow activation overlays for local classic levels."
+  "description": "Shared-input dual planning, joint teaching memory, and dual trajectories for local classic levels."
 }
