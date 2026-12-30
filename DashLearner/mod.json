@@ -3,7 +3,7 @@
   "gd": {"win": "2.2081"},
   "id": "ccoil.dashlearner",
   "name": "Dash Learner",
-  "version": "v0.6.4",
+  "version": "v0.6.5",
   "developer": "C_Coil",
-  "description": "Outcome-driven mistake memory, adaptive collision corrections and transferable action learning for local classic levels."
+  "description": "Rotated/circular collision shapes, practice and StartPos training, and transferable action learning for local classic levels."
 }

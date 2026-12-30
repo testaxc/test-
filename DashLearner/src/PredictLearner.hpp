@@ -93,9 +93,12 @@ class CubePlanner{
         float landing=p.hasFloor?p.floor:-1e8f;
         Rect const* support=nullptr;
         if(s.v<=0||wasGround&&!jumped){
-            for(auto const& r:rects)if(!r.hazard&&!r.slope&&s.x+half>r.left&&s.x-half<r.right&&
-                oldY-bodyHalf>=r.top-1.4f&&s.y-bodyHalf<=r.top)
-                landing=std::max(landing,r.top+bodyHalf);
+            for(auto const& r:rects)if(!r.hazard&&!r.slope&&s.x+half>r.left&&s.x-half<r.right){
+                float surface=r.high(s.x-half,s.x+half);
+                float before=r.high(oldX-half,oldX+half);
+                if(oldY-bodyHalf>=before-1.4f&&s.y-bodyHalf<=surface)
+                    landing=std::max(landing,surface+bodyHalf);
+            }
             if(s.y<=landing&&oldY>=landing-2.f){s.y=landing;s.v=0;s.ground=true;}
             for(auto const& r:rects)if(r.slope&&r.floorSlope&&!r.hazard&&s.x>=r.left&&s.x<=r.right){
                 float before=r.surface(oldX)+bodyHalf,after=r.surface(s.x)+bodyHalf;
@@ -107,6 +110,10 @@ class CubePlanner{
         float extra=memory?memory->margin(s.x,s.y,Mode::Cube):0.f;
         for(auto const& r:rects){
             if(r.hazard){
+                if(r.shaped()){
+                    if(r.overlaps(s.x,s.y,std::max(1.f,half+padding+extra),std::max(1.f,half+padding+extra)))return false;
+                    continue;
+                }
                 // Approximate hazard hitbox: a conservative inset of the object's bounds.
                 float ix=std::min(4.f,(r.right-r.left)*.13f),iy=std::min(3.f,(r.top-r.bottom)*.12f);
                 if(s.x+half+padding+extra>r.left+ix&&s.x-half-padding-extra<r.right-ix){
@@ -328,7 +335,7 @@ public:
     bool planning=false;
     std::vector<Rect> visible;
     explicit PredictLearner(std::uint32_t seed=std::random_device{}()):LocalLearner(seed){}
-    void begin(){LocalLearner::begin();mistakes.begin();physics.reset();prediction={};planTick=-1;shipTick=-1;inCube=false;planned=0;planning=false;familyX=-100000.f;visible.clear();}
+    void begin(bool partial=false){LocalLearner::begin(partial);mistakes.begin();physics.reset();prediction={};planTick=-1;shipTick=-1;inCube=false;planned=0;planning=false;familyX=-100000.f;visible.clear();}
     bool drive(SensorMap const& map,Sense const& s,float x,float y,bool ground,bool flipped,bool button,Tick tick,float percent,float nativeVelocity,float nativeSpeed,float vehicleSize=1.f){
         bool cube=s.mode==Mode::Cube&&!flipped;
         if(!cube){
@@ -416,7 +423,7 @@ public:
             if(planning&&prediction.safeTicks>5)risk[family]=std::clamp(risk[family]+.18f,-1.f,3.f);
         }
         bool improved=LocalLearner::finish(score,won,x);
-        positive=std::max(0.f,score.percent)+burstBonus+(won?15.f:0.f);
+        positive=std::max(0.f,score.percent)+burstBonus+(won?(segmentRun?5.f:15.f):0.f);
         return improved;
     }
     void abort(){LocalLearner::abort();mistakes.begin();physics.reset();prediction={};planning=false;}

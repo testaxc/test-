@@ -40,7 +40,7 @@ public:
     Score best,last;
     std::uint64_t attempts=0,deaths=0,wins=0;
     float furthestX=0,positive=0,negative=0,burstBonus=0;
-    bool knownFrontier=false,running=false,held=false;
+    bool knownFrontier=false,running=false,held=false,segmentRun=false;
     Mode current=Mode::Cube;
     LocalAction action=LocalAction::Wait;
     Tick nextDecision=0;
@@ -110,7 +110,7 @@ public:
     }
     void clearDemo(){demoPending.clear();demoTick=-100;}
     void noteBest(float percent,Tick tick,bool terminal=false){
-        if(boosted||percent<=std::max(0.f,best.percent)+.05f)return;
+        if(segmentRun||boosted||percent<=std::max(0.f,best.percent)+.05f)return;
         boosted=true;boostTick=tick;burstBonus=20.f;positive+=burstBonus;
         // Terminal-only breakthroughs still get a recorded reward, but do not
         // positively reinforce the fatal decision.
@@ -229,8 +229,8 @@ public:
         float gain=std::max(0.f,now-paidProgress);
         paidProgress=std::max(paidProgress,now);positive+=gain;return gain;
     }
-    void begin(){
-        ++attempts;running=true;held=false;nextDecision=0;current=Mode::Cube;pending=false;recent.clear();positive=negative=burstBonus=0;paidProgress=0;boosted=false;boostTick=-1000;resetAction();
+    void begin(bool partial=false){
+        segmentRun=partial;++attempts;running=true;held=false;nextDecision=0;current=Mode::Cube;pending=false;recent.clear();positive=negative=burstBonus=0;paidProgress=0;boosted=false;boostTick=-1000;resetAction();
     }
     bool sampleDue(Tick tick,Mode mode)const{return !pending||tick>=nextDecision||mode!=current;}
     bool decide(Sense const& s,float x,Tick tick,float percent){
@@ -261,11 +261,11 @@ public:
     bool finish(Score score,bool won,float x){
         if(!running)return false;
         running=false;held=false;last=score;
-        if(won)score.percent=100.f;
+        if(won&&!segmentRun)score.percent=100.f;
         observeSuccess(x);noteBest(score.percent,score.tick,!won);
         if(pending){float gain=rewardProgress(score.percent);if(gain>0.f&&frontier(active.x))learn(active,gain);}
         if(won){
-            ++wins;positive+=15.f;if(pending)learn(active,15.f);
+            if(!segmentRun)++wins;float bonus=segmentRun?5.f:15.f;positive+=bonus;if(pending)learn(active,bonus);
         }else{
             ++deaths;
             // Single escalating terminal penalty, distributed across recent actions.
@@ -283,9 +283,9 @@ public:
             lastDeathX=x;
         }
         pending=false;recent.clear();transferable.clear();
-        if(!knownFrontier||x>furthestX){furthestX=x;knownFrontier=true;}
+        if(!segmentRun&&(!knownFrontier||x>furthestX)){furthestX=x;knownFrontier=true;}
         bool better=score.percent>best.percent+.0001f||(std::abs(score.percent-best.percent)<=.0001f&&score.tick>best.tick);
-        if(better||won){best=score;return true;}return false;
+        if(!segmentRun&&(better||won)){best=score;return true;}return false;
     }
     void abort(){running=false;resetAction();}
     bool save(std::filesystem::path const& path)const{

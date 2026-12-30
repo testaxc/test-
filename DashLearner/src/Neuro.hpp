@@ -10,19 +10,77 @@ inline char const* modeName(Mode m){
     constexpr char const* names[]={"Cube","Ship","Ball","UFO","Wave","Robot","Spider","Swing"};
     return names[static_cast<std::size_t>(m)];
 }
+struct ShapePoint {float x=0,y=0;};
 struct Rect {
     float left,right,bottom,top;
     bool hazard;
     bool slope=false, floorSlope=true;
     float leftY=0,rightY=0;
+    float radius=0,cx=0,cy=0;
+    std::array<ShapePoint,4> points{};
+    unsigned corners=0;
+    bool shaped()const{return radius>0||corners>=3;}
+    void circle(float x,float y,float r){
+        cx=x;cy=y;radius=r;corners=0;slope=false;
+        left=x-r;right=x+r;bottom=y-r;top=y+r;
+    }
+    void polygon(std::array<ShapePoint,4> p,unsigned count=4){
+        if(count<3||count>4)return;
+        cx=cy=0;for(unsigned i=0;i<count;++i){cx+=p[i].x;cy+=p[i].y;}cx/=count;cy/=count;
+        std::sort(p.begin(),p.begin()+count,[&](auto a,auto b){return std::atan2(a.y-cy,a.x-cx)<std::atan2(b.y-cy,b.x-cx);});
+        points=p;corners=count;radius=0;slope=false;
+        left=right=p[0].x;bottom=top=p[0].y;
+        for(unsigned i=1;i<count;++i){left=std::min(left,p[i].x);right=std::max(right,p[i].x);bottom=std::min(bottom,p[i].y);top=std::max(top,p[i].y);}
+    }
     float surface(float x)const{
         return leftY+(rightY-leftY)*std::clamp((x-left)/std::max(.001f,right-left),0.f,1.f);
     }
-    float low(float a,float b)const{return slope&&!floorSlope?std::min(surface(a),surface(b)):bottom;}
-    float high(float a,float b)const{return slope&&floorSlope?std::max(surface(a),surface(b)):top;}
+    std::pair<float,float> verticalBounds(float a,float b)const{
+        a=std::clamp(a,left,right);b=std::clamp(b,left,right);
+        if(a>b)std::swap(a,b);
+        if(radius>0){
+            float dx=std::clamp(cx,a,b)-cx,dy=std::sqrt(std::max(0.f,radius*radius-dx*dx));
+            return {cy-dy,cy+dy};
+        }
+        if(corners>=3){
+            float lo=top,hi=bottom;
+            auto add=[&](float y){lo=std::min(lo,y);hi=std::max(hi,y);};
+            for(unsigned i=0;i<corners;++i){
+                auto p=points[i],q=points[(i+1)%corners];
+                if(p.x>=a&&p.x<=b)add(p.y);
+                if(std::abs(q.x-p.x)>.00001f)for(float x:{a,b}){
+                    float t=(x-p.x)/(q.x-p.x);
+                    if(t>=0&&t<=1)add(p.y+t*(q.y-p.y));
+                }
+            }
+            return lo<=hi?std::pair{lo,hi}:std::pair{bottom,top};
+        }
+        return {slope&&!floorSlope?std::min(surface(a),surface(b)):bottom,
+                slope&&floorSlope?std::max(surface(a),surface(b)):top};
+    }
+    float low(float a,float b)const{return verticalBounds(a,b).first;}
+    float high(float a,float b)const{return verticalBounds(a,b).second;}
     bool overlaps(float x,float y,float hx,float hy)const{
         float a=std::max(left,x-hx),b=std::min(right,x+hx);
-        return a<b&&y+hy>low(a,b)&&y-hy<high(a,b);
+        if(a>=b||y+hy<=bottom||y-hy>=top)return false;
+        if(radius>0){
+            float dx=std::max(0.f,std::abs(x-cx)-hx),dy=std::max(0.f,std::abs(y-cy)-hy);
+            return dx*dx+dy*dy<radius*radius;
+        }
+        if(corners>=3){
+            // AABB axes are covered by the broad phase; test every polygon edge normal.
+            for(unsigned i=0;i<corners;++i){
+                auto p=points[i],q=points[(i+1)%corners];
+                float nx=q.y-p.y,ny=p.x-q.x;
+                float lo=nx*p.x+ny*p.y,hi=lo;
+                for(unsigned j=0;j<corners;++j){float d=nx*points[j].x+ny*points[j].y;lo=std::min(lo,d);hi=std::max(hi,d);}
+                float c=nx*x+ny*y,r=std::abs(nx)*hx+std::abs(ny)*hy;
+                if(c+r<=lo||c-r>=hi)return false;
+            }
+            return true;
+        }
+        auto [lo,hi]=verticalBounds(a,b);
+        return y+hy>lo&&y-hy<hi;
     }
 };
 struct Sense {

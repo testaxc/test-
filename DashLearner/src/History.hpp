@@ -21,11 +21,13 @@ struct Trial {
     Outcome outcome=Outcome::Other;
     bool held=false, grounded=false, flipped=false;
     std::uint64_t inputs=0;
-    float reward=0,penalty=0;
+    float reward=0,penalty=0,startPercent=0;
+    unsigned runKind=0; // 0 full, 1 practice, 2 startpos
     bool valid()const{
         return attempt>0 && std::isfinite(percent)&&percent>=0&&percent<=100
             &&std::isfinite(seconds)&&seconds>=0
             &&std::isfinite(x)&&std::isfinite(y)&&std::isfinite(velocity)&&std::isfinite(hazard)
+            &&runKind<=2&&std::isfinite(startPercent)&&startPercent>=0&&startPercent<=100
             &&std::isfinite(reward)&&reward>=0&&std::isfinite(penalty)&&penalty>=0
             &&static_cast<unsigned>(mode)<modes&&static_cast<unsigned>(outcome)<4;
     }
@@ -46,6 +48,7 @@ public:
                  >>t.objectId>>mode>>cause>>t.held>>t.grounded>>t.flipped>>t.inputs))continue;
             // Older history rows do not contain reward totals.
             if(!(row>>t.reward>>t.penalty)){t.reward=0;t.penalty=0;}
+            if(!(row>>t.runKind>>t.startPercent)){t.runKind=0;t.startPercent=0;}
             t.mode=static_cast<Mode>(mode);t.outcome=static_cast<Outcome>(cause);
             if(t.valid()&&(trials.empty()||t.attempt>trials.back().attempt))trials.push_back(t);
         }
@@ -60,7 +63,7 @@ public:
         out.precision(10);
         out<<t.attempt<<' '<<t.percent<<' '<<t.seconds<<' '<<t.x<<' '<<t.y<<' '<<t.velocity<<' '<<t.hazard
            <<' '<<t.objectId<<' '<<static_cast<unsigned>(t.mode)<<' '<<static_cast<unsigned>(t.outcome)
-           <<' '<<t.held<<' '<<t.grounded<<' '<<t.flipped<<' '<<t.inputs<<' '<<t.reward<<' '<<t.penalty<<'\n';
+           <<' '<<t.held<<' '<<t.grounded<<' '<<t.flipped<<' '<<t.inputs<<' '<<t.reward<<' '<<t.penalty<<' '<<t.runKind<<' '<<t.startPercent<<'\n';
         out.flush();return static_cast<bool>(out);
     }
 };

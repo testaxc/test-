@@ -100,6 +100,21 @@ int main(){
     auto cleanShip=dash::FlightPlanner::plan(dash::Mode::Ship,0,45,0,.9f,false,true,1,{});
     auto adaptedShip=dash::FlightPlanner::plan(dash::Mode::Ship,0,45,0,.9f,false,true,1,{},.075f,.055f,0,&memory);
     assert(adaptedShip.valid&&!adaptedShip.held);
+    // Empty corners in a circle/diamond AABB must not be false collision hits.
+    dash::Rect saw{0,40,0,40,true};saw.circle(20,20,20);
+    assert(!saw.overlaps(2,2,1,1)&&saw.overlaps(20,20,2,2));
+    assert(saw.high(20,20)==40&&saw.high(0,0)==20);
+    dash::Rect diamond{0,40,0,40,false};
+    diamond.polygon({{{20,0},{40,20},{20,40},{0,20}}});
+    assert(!diamond.overlaps(2,2,1,1)&&diamond.overlaps(20,20,2,2));
+    assert(std::abs(diamond.high(5,5)-25)<.001f);
+    // A checkpoint completion never counts as a full completion or replaces records.
+    dash::PredictLearner segment(42);
+    segment.begin();segment.finish({12,100,.4},false,100);
+    auto oldBest=segment.best.percent;
+    segment.begin(true);segment.drive(map,s,0,15,true,false,false,0,0,0,.9f);
+    segment.finish({40,160,.6},true,200);
+    assert(segment.best.percent==oldBest&&segment.wins==0&&segment.burstBonus==0&&segment.positive==45);
     // A new level inherits relative-state preferences, but not scores.
     auto dir=std::filesystem::temp_directory_path()/"dash-transfer-test";
     std::filesystem::remove_all(dir);

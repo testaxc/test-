@@ -5,6 +5,7 @@
 #include <Geode/binding/GJGameLevel.hpp>
 #include <Geode/binding/PlayerObject.hpp>
 #include <Geode/binding/GameObject.hpp>
+#include <Geode/binding/OBB2D.hpp>
 #include <Geode/binding/LevelSettingsObject.hpp>
 #include <Geode/binding/UILayer.hpp>
 #include <Geode/ui/GeodeUI.hpp>
@@ -47,7 +48,10 @@ class $modify(DashLearnerLayer, PlayLayer) {
         bool armed=false, ready=false, held=false;
         dash::Tick origin=0, tick=0;
         double elapsed=0, hudDelay=0;
-        float peak=0;
+        float peak=0,startPercent=0;
+        double startTime=0;
+        unsigned runKind=0;
+        bool needSegment=false;
         std::uint64_t pulses=0;
         CCLayerColor* panel=nullptr;
         CCLabelBMFont* title=nullptr;
@@ -75,8 +79,11 @@ class $modify(DashLearnerLayer, PlayLayer) {
     bool eligible() {
         return m_level && m_level->m_levelType == GJLevelType::Editor &&
             m_levelSettings && !m_levelSettings->m_platformerMode &&
-            !m_levelSettings->m_twoPlayerMode && !m_isPracticeMode;
+            !m_levelSettings->m_twoPlayerMode;
     }
+    unsigned runKind(){return m_isPracticeMode?1u:m_startPosObject?2u:0u;}
+    bool partialMode(){return runKind()!=0;}
+    float runProgress(){auto f=m_fields.self();return std::max(0.f,f->peak-f->startPercent);}
     bool isArmed(){return m_fields->armed;}
     bool canTrain(){return m_fields->ready && eligible();}
     unsigned trainingMode(){return m_fields->training;}
@@ -132,7 +139,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
     dash::Trial captureTrial(PlayerObject* player, GameObject* object, bool complete){
         auto f=m_fields.self();dash::Trial t;
         t.attempt=f->training==3?f->predict.attempts:f->training==2?f->local.attempts:f->training==1?f->neuro.attempts:f->learner.attempts;
-        t.percent=std::clamp(f->peak,0.f,100.f);t.seconds=f->elapsed;
+        t.percent=std::clamp(f->peak,0.f,100.f);t.runKind=f->runKind;t.startPercent=f->startPercent;t.seconds=f->elapsed;
         t.mode=playerMode();t.held=f->held;t.inputs=f->pulses;
         t.hazard=f->training!=0?f->sense.hazardDistance:300.f;
         if(player){auto pos=player->getPosition();t.x=pos.x;t.y=pos.y;
@@ -183,6 +190,19 @@ class $modify(DashLearnerLayer, PlayLayer) {
                     if(!std::isfinite(shape.leftY)||!std::isfinite(shape.rightY)||std::abs(shape.leftY-shape.rightY)<r.size.height*.5f)
                         shape.slope=false;
                 }
+                if(!shape.slope){
+                    if(hazard&&obj->m_objectRadius>0.f){
+                        float radius=static_cast<float>(obj->getObjectRadius());auto center=obj->getRealPosition();
+                        if(std::isfinite(radius)&&radius>.01f&&std::isfinite(center.x)&&std::isfinite(center.y))
+                            shape.circle(center.x,center.y,radius);
+                    }else if(std::abs(std::remainder(obj->getRotation(),90.f))>.1f){
+                        if(auto box=obj->getOrientedBox()){
+                            std::array<dash::ShapePoint,4> points{};bool valid=true;
+                            for(unsigned c=0;c<4;++c){auto q=box->m_corners[c];points[c]={q.x,q.y};valid=valid&&std::isfinite(q.x)&&std::isfinite(q.y);}
+                            if(valid)shape.polygon(points);
+                        }
+                    }
+                }
                 objects.push_back(shape);
             }
         }
@@ -197,7 +217,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
     }
     bool finishEpisode(bool success,float x){
         auto f=m_fields.self();
-        dash::Score score{f->peak,f->tick,f->elapsed};
+        dash::Score score{runProgress(),f->tick,f->elapsed};
         return f->training==3?f->predict.finish(score,success,x):f->training==2?f->local.finish(score,success,x):f->training==1?f->neuro.finish(score,success):f->learner.finish(score,success);
     }
 
@@ -275,7 +295,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         auto f=m_fields.self();
         if(!canTrain())return false;
         if(f->teaching)stopTeaching();
-        f->armed=true;f->message="Restarting";f->pulses=0;
+        f->armed=true;f->needSegment=partialMode();f->message="Restarting";f->pulses=0;
         refreshHud();return true;
     }
 
@@ -294,6 +314,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(v2&&!f->teaching&&f->message=="TRAINING"&&v.importedCount())title=fmt::format("S{} | {} | {} shared",f->slot,trainingLabel(),v.importedCount());
         if(f->training==3&&!f->teaching&&f->predict.mistakes.size()&&f->message=="TRAINING")
             title=fmt::format("S{} | V3 | {} lessons / {} fixes",f->slot,f->predict.mistakes.size(),f->predict.mistakes.corrections);
+        if(f->runKind&&!f->teaching)title=fmt::format("S{} | {} | {:.1f}% START",f->slot,f->runKind==1?"PRACTICE":"STARTPOS",f->startPercent);
         if(v2&&!f->teaching&&v.burstActive(f->tick))title=fmt::format("S{} | NEW BEST +20",f->slot);
         f->title->setColor(v2&&!f->teaching&&v.burstActive(f->tick)?ccColor3B{255,208,70}:ccColor3B{126,230,157});
         f->title->setString(title.c_str());
@@ -312,6 +333,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             fmt::format("{} / {}",f->teaching?(f->manualHeld?"MANUAL HOLD":"MANUAL UP"):f->demonstrating?(f->held?"DEMO HOLD":"DEMO UP"):f->training==3&&f->predict.planning?(f->held?"PLAN HOLD":"PLAN UP"):v2?dash::actionName(v.action):f->held?"HOLD":"UP",dash::modeName(playerMode())),
             v2?fmt::format("+{:.1f} / -{:.1f}",v.positive,v.negative):std::string("-")
         };
+        if(f->runKind&&!f->teaching)rows[2]=fmt::format("{:.1f}% (+{:.1f})",f->peak,runProgress());
         if(f->teaching){rows[0]=fmt::format("{} saved",f->predict.teacher.size());rows[1]="-";rows[7]=fmt::format("{} queued",f->predict.teacher.queued());}
         for(std::size_t i=0;i<rows.size();++i){
             auto node=f->values[i];node->setString(rows[i].c_str());node->setScale(.24f);
@@ -339,6 +361,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         f->predict.physics.reset();f->predict.prediction={};f->predict.planning=false;
         f->teachReached=m_player1?m_player1->getPositionX():0.f;
         f->origin=static_cast<dash::Tick>(m_gameState.m_currentProgress);
+        f->startTime=static_cast<double>(m_attemptTime);f->runKind=runKind();f->startPercent=f->runKind?std::clamp(static_cast<float>(getCurrentPercent()),0.f,100.f):0.f;f->peak=f->startPercent;
         indexSensors();
     }
     bool toggleTeaching(){
@@ -359,6 +382,22 @@ class $modify(DashLearnerLayer, PlayLayer) {
         f->manualHeld=down;
         auto e=manualState(down);f->teachReached=std::max(f->teachReached,e.x);f->predict.teacher.observe(e);
     }
+    void beginTrainingSegment(){
+        auto f=m_fields.self();
+        f->runKind=runKind();f->needSegment=false;
+        f->origin=static_cast<dash::Tick>(m_gameState.m_currentProgress);
+        f->startTime=static_cast<double>(m_attemptTime);
+        f->startPercent=f->runKind?std::clamp(static_cast<float>(getCurrentPercent()),0.f,100.f):0.f;
+        f->peak=f->startPercent;f->elapsed=0;f->tick=0;f->pulses=0;
+        // Time-based plans depend on the original start. Use the predictive
+        // learner for checkpoints/StartPos rather than polluting saved timing plans.
+        if(f->runKind&&f->training<2)f->training=3;
+        if(f->training==3){indexSensors();f->predict.begin(f->runKind!=0);++f->predictRun;f->sense={};}
+        else if(f->training==2){indexSensors();f->local.begin(f->runKind!=0);++f->localRun;f->sense={};}
+        else if(f->training==1){indexSensors();f->neuro.begin();++f->neuroRun;f->sense={};}
+        else {f->learner.begin();++f->timingRun;}
+        f->message="TRAINING";
+    }
     void resetLevel() {
         auto f=m_fields.self();
         if(f->ready){if(f->teaching)commitTeaching();sendButton(false);abortEpisode();f->frozenVisual=false;f->snapshot={};f->demonstrating=false;}
@@ -366,14 +405,8 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(!f->ready)return;
         f->peak=0;f->elapsed=0;f->tick=0;f->pulses=0;
         if(f->teaching&&eligible()){beginTeachingSegment();f->message="MANUAL TEACH";}
-        else if(f->armed && eligible()){
-            f->origin=static_cast<dash::Tick>(m_gameState.m_currentProgress);
-            if(f->training==3){indexSensors();f->predict.begin();++f->predictRun;f->sense={};}
-            else if(f->training==2){indexSensors();f->local.begin();++f->localRun;f->sense={};}
-            else if(f->training==1){indexSensors();f->neuro.begin();++f->neuroRun;f->sense={};}
-            else {f->learner.begin();++f->timingRun;}
-            f->message="TRAINING";
-        }else if(f->armed){stopTraining("Unsupported mode");}
+        else if(f->armed && eligible())beginTrainingSegment();
+        else if(f->armed){stopTraining("Unsupported mode");}
         refreshHud();
     }
 
@@ -386,7 +419,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             if(!m_player1||m_player1->m_isDead)return;
             auto e=manualState(f->manualHeld);f->teachReached=std::max(f->teachReached,e.x);
             f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
-            f->elapsed=std::max(0.,static_cast<double>(m_attemptTime));f->peak=std::max(f->peak,static_cast<float>(getCurrentPercent()));
+            f->elapsed=std::max(0.,static_cast<double>(m_attemptTime)-f->startTime);f->peak=std::max(f->peak,static_cast<float>(getCurrentPercent()));
             f->predict.teacher.observe(e);
             f->sense=f->sensors.sample(e.x,e.y,e.vy,m_player1->m_playerSpeed,e.ground,e.flipped,e.held,e.mode);
             f->predict.observeDemo(f->sense,e.x,f->tick,e.held);
@@ -394,16 +427,22 @@ class $modify(DashLearnerLayer, PlayLayer) {
 
             return;
         }
-        if(!f->armed||!running())return;
+        if(!f->armed)return;
+        if(!running()&&f->needSegment&&partialMode()&&m_player1&&!m_player1->m_isDead)beginTrainingSegment();
+        if(!running())return;
+        if(f->runKind!=runKind()){
+            if(partialMode()){abortEpisode();sendButton(false);beginTrainingSegment();}
+            else{stopTraining("Restart normal run");return;}
+        }
         if(!eligible() || m_gameState.m_isDualMode){stopTraining("Unsupported mode");return;}
         if(!m_player1 || m_player1->m_isDead){sendButton(false);return;}
         f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
-        f->elapsed=std::max(0.,static_cast<double>(m_attemptTime));
+        f->elapsed=std::max(0.,static_cast<double>(m_attemptTime)-f->startTime);
         f->peak=std::max(f->peak,static_cast<float>(getCurrentPercent()));
         if(f->training==3){
             auto mode=playerMode();auto p=m_player1->getPosition();
             f->sense=f->sensors.sample(p.x,p.y,static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,mode);
-            auto decision=f->predict.drive(f->sensors,f->sense,p.x,p.y,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,f->tick,f->peak,static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed,m_player1->m_vehicleSize);
+            auto decision=f->predict.drive(f->sensors,f->sense,p.x,p.y,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,f->tick,runProgress(),static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed,m_player1->m_vehicleSize);
             auto advised=f->predict.teacher.advise(manualState(f->held));
             bool grounded=m_player1->m_isOnGround,flipped=m_player1->m_isUpsideDown;
             float nativeV=static_cast<float>(m_player1->m_yVelocity);
@@ -430,7 +469,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             if(f->local.sampleDue(f->tick,mode))
                 f->sense=f->sensors.sample(p.x,p.y,static_cast<float>(m_player1->m_yVelocity),
                     m_player1->m_playerSpeed,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,mode);
-            sendButton(f->local.decide(f->sense,p.x,f->tick,f->peak));
+            sendButton(f->local.decide(f->sense,p.x,f->tick,runProgress()));
         }else if(f->training==1){
             auto mode=playerMode();
             if(mode!=f->neuro.current){
@@ -512,23 +551,31 @@ class $modify(DashLearnerLayer, PlayLayer) {
             auto a=project(r.left,r.bottom),b=project(r.right,r.top);
             if(std::max(a.x,b.x)<-8||std::min(a.x,b.x)>screen.width+8||std::max(a.y,b.y)<-8||std::min(a.y,b.y)>screen.height+8)continue;
             ++rectCount;
-            if(r.slope){
+            auto color=r.hazard?red:blue;
+            if(r.radius>0){
+                constexpr int steps=24;for(int i=0;i<steps;++i){
+                    float a=6.2831853f*i/steps,b=6.2831853f*(i+1)/steps;
+                    line(r.cx+r.radius*std::cos(a),r.cy+r.radius*std::sin(a),r.cx+r.radius*std::cos(b),r.cy+r.radius*std::sin(b),color,1.6f);
+                }
+            }else if(r.corners>=3){
+                for(unsigned i=0;i<r.corners;++i){auto a=r.points[i],b=r.points[(i+1)%r.corners];line(a.x,a.y,b.x,b.y,color,1.6f);}
+            }else if(r.slope){
                 float base=r.floorSlope?r.bottom:r.top;
-                line(r.left,r.leftY,r.right,r.rightY,red,1.8f);
-                line(r.left,base,r.right,base,red);
-                line(r.left,base,r.left,r.leftY,red);line(r.right,base,r.right,r.rightY,red);
+                line(r.left,r.leftY,r.right,r.rightY,color,1.8f);
+                line(r.left,base,r.right,base,color);
+                line(r.left,base,r.left,r.leftY,color);line(r.right,base,r.right,r.rightY,color);
             }else{
-                line(r.left,r.bottom,r.right,r.bottom,red);
-                line(r.left,r.bottom,r.left,r.top,red);line(r.right,r.bottom,r.right,r.top,red);
-                line(r.left,r.top,r.right,r.top,red,1.7f);
+                line(r.left,r.bottom,r.right,r.bottom,color);
+                line(r.left,r.bottom,r.left,r.top,color);line(r.right,r.bottom,r.right,r.top,color);
+                line(r.left,r.top,r.right,r.top,color,1.7f);
             }
             auto q=project((r.left+r.right)*.5f,r.top);q.y+=3;
             if(labels<f->visualLabels.size()&&q.x>22&&q.x<screen.width-22&&q.y>0&&q.y<screen.height-12){
                 bool overlap=false;for(auto pt:usedLabels)if(std::abs(q.x-pt.x)<56&&std::abs(q.y-pt.y)<13){overlap=true;break;}
                 if(!overlap){
                     usedLabels.push_back(q);auto label=f->visualLabels[labels++];label->setVisible(true);label->setPosition(q);
-                    label->setColor(red);
-                    label->setString((r.right<pos.x?fmt::format("{} clear",r.hazard?"Hazard":r.slope?"Slope":"Solid"):fmt::format("{} {:.0f}u",r.hazard?"Hazard":r.slope?"Slope":"Solid",std::max(0.f,r.left-pos.x))).c_str());
+                    label->setColor(color);
+                    label->setString((r.right<pos.x?fmt::format("{} clear",r.radius>0?"Circle":r.hazard?"Hazard":r.slope?"Slope":"Solid"):fmt::format("{} {:.0f}u",r.radius>0?"Circle":r.hazard?"Hazard":r.slope?"Slope":"Solid",std::max(0.f,r.left-pos.x))).c_str());
                 }
             }
         }
@@ -570,7 +617,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(candidate){
             f->peak=std::max(f->peak,static_cast<float>(getCurrentPercent()));
             f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
-            f->elapsed=std::max(0.,static_cast<double>(m_attemptTime));
+            f->elapsed=std::max(0.,static_cast<double>(m_attemptTime)-f->startTime);
         }
         auto trial=candidate?captureTrial(player,object,false):dash::Trial{};
         PlayLayer::destroyPlayer(player,object);
@@ -588,11 +635,11 @@ class $modify(DashLearnerLayer, PlayLayer) {
     void levelComplete() {
         auto f=m_fields.self();
         if(f->ready && running()){
-            f->peak=100;f->elapsed=std::max(0.,static_cast<double>(m_attemptTime));
+            f->peak=100;f->elapsed=std::max(0.,static_cast<double>(m_attemptTime)-f->startTime);
             f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
             auto trial=captureTrial(m_player1,nullptr,true);
             sendButton(false);if(f->training==3)f->predict.outcome(trial.x,trial.y,trial.mode,f->tick,true,3,-1);finishEpisode(true,trial.x);recordTrial(trial);
-            f->armed=false;f->message="COMPLETE";persist();refreshHud();
+            f->armed=false;f->message=f->runKind?"SEGMENT COMPLETE":"COMPLETE";persist();refreshHud();
         }
         if(f->teaching){commitTeaching(true);f->teaching=false;}
         PlayLayer::levelComplete();
@@ -605,7 +652,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             if(f->training==3){captureVisualSnapshot();f->frozenVisual=true;updateVisuals();}
             if(f->teaching)commitTeaching();
             if(running()){
-                sendButton(false);abortEpisode();f->message="RESTART TO TRAIN";persist();
+                sendButton(false);abortEpisode();f->needSegment=partialMode();f->message=f->needSegment?"RESUME TO TRAIN":"RESTART TO TRAIN";persist();
             }
         }
         PlayLayer::pauseGame(unfocused);
@@ -668,7 +715,8 @@ class HistoryPopup : public geode::Popup {
         if(data.empty()){detail1->setString("No recorded attempts yet.");detail2->setString("Train to record deaths and wins.");detail3->setString("Earlier versions did not log individual deaths.");if(detail4)detail4->setString("");return;}
         auto const& t=data[selected];
         auto id=t.objectId<0?std::string("-"):std::to_string(t.objectId);
-        detail1->setString(fmt::format("#{} | {:.2f}% | {} | Object {}",t.attempt,t.percent,dash::outcomeName(t.outcome),id).c_str());
+        if(t.runKind)detail1->setString(fmt::format("#{} | {} {:.1f} -> {:.1f}% | {}",t.attempt,t.runKind==1?"Practice":"StartPos",t.startPercent,t.percent,dash::outcomeName(t.outcome)).c_str());
+        else detail1->setString(fmt::format("#{} | {:.2f}% | {} | Object {}",t.attempt,t.percent,dash::outcomeName(t.outcome),id).c_str());
         auto c=color(t.outcome);detail1->setColor({static_cast<GLubyte>(c.r*255),static_cast<GLubyte>(c.g*255),static_cast<GLubyte>(c.b*255)});
         detail2->setString(fmt::format("{} | {} | {} | {} inputs | {:.2f}s",dash::modeName(t.mode),t.held?"HOLD":"RELEASE",t.grounded?"Ground":"Air",t.inputs,t.seconds).c_str());
         detail3->setString(fmt::format("X {:.0f} | Y {:.0f} | VY {:.2f} | Gravity {}",t.x,t.y,t.velocity,t.flipped?"Up":"Down").c_str());
@@ -709,7 +757,12 @@ class HistoryPopup : public geode::Popup {
             if(last>first){caption(chart,std::to_string(last),R,B-8.f,.24f);if(last-first>2)caption(chart,std::to_string(first+(last-first)/2),(L+R)/2.f,B-8.f,.24f);}
             for(auto i=start;i<end;++i){
                 auto at=pos(data[i]);auto c=color(data[i].outcome);
-                if(i>start)lines->drawSegment(pos(data[i-1]),at,.5f,{.47f,.55f,.64f,.64f});
+                if(i>start&&!data[i].runKind&&!data[i-1].runKind)lines->drawSegment(pos(data[i-1]),at,.5f,{.47f,.55f,.64f,.64f});
+                if(data[i].runKind){
+                    auto origin=at;origin.y=B+(T-B)*data[i].startPercent/vmax;
+                    lines->drawSegment(origin,at,.55f,{.44f,.7f,1.f,.8f});
+                    lines->drawDot(origin,1.6f,{.44f,.7f,1.f,1.f});
+                }
                 if(i==selected){selectionDraw->drawDot(at,4.5f,{1.f,1.f,1.f,1.f});selectionDraw->drawDot(at,2.65f,c);}
                 lines->drawDot(at,2.65f,c);
                 // The visible point is also selectable; prev/next buttons handle tightly packed points.
@@ -996,7 +1049,7 @@ class $modify(DashLearnerPause, PauseLayer) {
         auto f=m_fields.self();
         auto layer=activeLayer ? static_cast<DashLearnerLayer*>(activeLayer):nullptr;
         if(!layer || !layer->canTrain()){
-            FLAlertLayer::create("Dash Learner","Open a local editor classic level in normal mode to train.","OK")->show();
+            FLAlertLayer::create("Dash Learner","Open a local editor classic level to train.","OK")->show();
             return;
         }
         if(layer->isArmed()){
@@ -1006,7 +1059,7 @@ class $modify(DashLearnerPause, PauseLayer) {
         }
         if(layer->armTraining()){
             // Same native action as the pause-menu restart button. No extra click required.
-            this->onRestart(sender);
+            if(layer->partialMode())this->onResume(sender);else this->onRestart(sender);
         }
     }
 };
