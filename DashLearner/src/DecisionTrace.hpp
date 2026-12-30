@@ -2,12 +2,13 @@
 #include "PredictLearner.hpp"
 #include <deque>
 namespace dash {
-enum class DecisionReason { Sensor, LongerSurvival, RouteScore, Demonstration, MistakeVeto };
+enum class DecisionReason { Sensor, LongerSurvival, RouteScore, Demonstration, Practice, MistakeVeto };
 inline const char* reasonName(DecisionReason r){
     switch(r){
         case DecisionReason::LongerSurvival:return "Longer estimated survival";
         case DecisionReason::RouteScore:return "Planner route score / tie-break";
         case DecisionReason::Demonstration:return "Matched manual lesson";
+        case DecisionReason::Practice:return "Successful practice memory";
         case DecisionReason::MistakeVeto:return "Rejected by mistake memory";
         default:return "Local sensor policy";
     }

@@ -35,7 +35,7 @@ class LocalLearner {
     static unsigned idx(LocalAction a){return static_cast<unsigned>(a);}
     static int segment(float x){return static_cast<int>(std::clamp(std::floor(x/90.f),-100000.f,100000.f));}
     static unsigned distanceBin(float d){return d<16?0:d<34?1:d<55?2:d<80?3:d<120?4:5;}
-    bool frontier(float x)const{return !knownFrontier||x>=furthestX-180.f||(repeated>=3&&std::abs(x-lastDeathX)<150.f);}
+    bool frontier(float x)const{return segmentRun||!knownFrontier||x>=furthestX-180.f||(repeated>=3&&std::abs(x-lastDeathX)<150.f);}
 public:
     Score best,last;
     std::uint64_t attempts=0,deaths=0,wins=0;

@@ -3,7 +3,7 @@
   "gd": {"win": "2.2081"},
   "id": "ccoil.dashlearner",
   "name": "Dash Learner",
-  "version": "v0.6.10",
+  "version": "v0.6.11",
   "developer": "C_Coil",
-  "description": "Decision inspector, real trajectory history and shared-input duals for local classic levels."
+  "description": "Practice and StartPos learning, pause continuity, and improved cube orb prediction."
 }

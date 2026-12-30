@@ -60,11 +60,12 @@ public:
         }
         return reached;
     }
-    std::size_t commit(float reached,bool completed=false){
+    std::size_t commit(float reached,bool completed=false,bool keepTail=false){
         reached=provenReached(reached,completed);
         std::size_t accepted=0;std::unordered_set<std::uint64_t> seen;
-        for(auto e:pending) if(completed||reached-e.x>=40.f){insert(e,seen);++accepted;}
-        pending.clear();return accepted;
+        std::vector<Example> tail;
+        for(auto e:pending) if(completed||reached-e.x>=40.f){insert(e,seen);++accepted;}else if(keepTail)tail.push_back(e);
+        pending=std::move(tail);return accepted;
     }
     std::optional<bool> advise(Example q)const {
         if(!valid(q))return {};

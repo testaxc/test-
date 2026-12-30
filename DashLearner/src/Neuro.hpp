@@ -63,6 +63,14 @@ inline float cubeImpulse(Interactive a,float jump){
     case I::RedPad:return jump*1.75f;default:return 0.f;
     }
 }
+// Gravity interactions change the direction of subsequent acceleration, not just velocity.
+inline bool gravityInteraction(Interactive a){return a==Interactive::BlueOrb||a==Interactive::GreenOrb||a==Interactive::BluePad;}
+inline bool modeledCubeInteraction(Interactive a){return gravityInteraction(a)||cubeImpulse(a,2.8f)!=0;}
+inline float interactionVelocity(Interactive a,float jump,float gravitySign){
+    if(a==Interactive::GreenOrb)return -gravitySign*jump;
+    if(gravityInteraction(a))return -.8f*gravitySign;
+    return cubeImpulse(a,jump)*gravitySign;
+}
 struct ShapePoint {float x=0,y=0;};
 struct Rect {
     float left,right,bottom,top;

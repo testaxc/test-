@@ -1,4 +1,4 @@
-# Dash Learner v0.6.10 — Geode source
+# Dash Learner v0.6.11 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -94,3 +94,10 @@ Orbs, pads, and portals are indexed separately from solids/hazards. The overlay 
 - The chart compares the cached selected and alternative planner routes with actual subsequent motion (which may include replanning). Purple identifies the second avatar.
 - Shows estimated survival ticks, planner action versus executed action, demo match/rejection, memory risk, actual position and native velocity, and the death outcome and new memory entries or false-safe corrections.
 - Live ON toggles a lightweight gameplay status line. Capture is bounded and in-memory only; no changes to training saves, physics or rewards. No probability or simulated emotional state is reported.
+
+## v0.6.11 — Section training and pause continuity
+- Enable native practice mode and auto-checkpoints (or place checkpoints yourself), then press AI. StartPos runs work the same way. Partial runs select V3 automatically and use the native respawn position; they do not count as full completions.
+- Successful actual input/state samples from partial runs are banked in a distinct .practice memory, including dual states. Unsafe final approaches are excluded; a successful segment completion banks its tail. Normal runs can consult these lessons, after manual teaching and subject to the planner/mistake veto. Native checkpoint placement is not modified.
+- Pausing freezes new decisions and keeps the training attempt alive. Resume continues instead of aborting. The independent pause latch guards against late physics callbacks.
+- Cube prediction handles blue/green gravity orbs and blue gravity pads, upside-down cube acceleration, and buffered/consumed orb inputs. These are approximate simulated effects, not exact native orb or special dash/teleport physics.
+- Old saves are compatible, and clearing V3 clears learned practice samples. Moving or editing StartPos objects may change the existing level-content save key; use a single unchanged editor level for shared lessons.

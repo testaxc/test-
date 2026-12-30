@@ -13,7 +13,7 @@ struct PhysicsEstimate{
     float lastX=0,lastY=0,lastV=0,lastDt=1;
     int speedBand=1;
     Tick lastTick=-1,heldSince=-1;
-    bool lastGround=false,hasFloor=false,hasAir=false,missReported=false;
+    bool lastGround=false,hasFloor=false,hasAir=false,missReported=false,flipped=false;
     unsigned takeoffs=0,missed=0,gravitySamples=0,jumpSamples=0;
     static constexpr std::array<float,5> speeds{251.16f/240.f,311.58f/240.f,387.42f/240.f,468.f/240.f,576.f/240.f};
     static constexpr std::array<float,5> jumps{10.62f/4.f,11.18f/4.f,11.42f/4.f,11.23f/4.f,11.23f/4.f};
@@ -83,7 +83,8 @@ class CubePlanner{
     static constexpr int stride=2,horizon=180,beamWidth=16,segments=horizon/stride;
     struct State{
         float x=0,y=0,v=0,cost=0;
-        bool ground=false,held=false,first=false;
+        bool ground=false,held=false,first=false,orbArmed=false;
+        float g=1.f;
         int survived=0;
         std::array<PPoint,segments+1> points{};
         unsigned count=1;
@@ -96,32 +97,32 @@ class CubePlanner{
         bool activated=false;
         unsigned bit=0;
         for(auto const& r:rects){
-            float impulse=cubeImpulse(r.interactive,p.jump);
-            if(impulse==0)continue;
+            if(!modeledCubeInteraction(r.interactive))continue;
             if(bit>=64)break;
             auto mask=std::uint64_t(1)<<bit++;
-            if((s.used&mask)||(!isPad(r.interactive)&&!down)||!r.activation(s.x,s.y))continue;
-            s.used|=mask;s.v=impulse;s.ground=false;s.cost+=.35f;activated=true;break;
+            if((s.used&mask)||(!isPad(r.interactive)&&(!down||!s.orbArmed))||!r.activation(s.x,s.y))continue;
+            s.used|=mask;if(gravityInteraction(r.interactive))s.g=-s.g;
+            s.v=interactionVelocity(r.interactive,p.jump,s.g);if(isOrb(r.interactive))s.orbArmed=false;s.ground=false;s.cost+=.35f;activated=true;break;
         }
         if(activated)jumped=true;
-        else if(down&&s.ground){s.v=p.jump;s.ground=false;s.cost+=.85f;}
-        s.x+=p.speed;s.y+=s.v;s.v=std::max(-3.75f,s.v-p.gravity);
+        else if(down&&s.ground){s.v=p.jump*s.g;s.ground=false;s.cost+=.85f;}
+        s.x+=p.speed;s.y+=s.v;s.v=std::max(-3.75f,s.v*s.g-p.gravity)*s.g;
         s.ground=false;
         // A surface can support the cube only when approached from above.
-        float landing=p.hasFloor?p.floor:-1e8f;
+        float landing=p.hasFloor&&s.g==(p.flipped?-1.f:1.f)?p.floor*s.g:-1e8f;
         Rect const* support=nullptr;
-        if(s.v<=0||wasGround&&!jumped){
+        if(s.v*s.g<=0||wasGround&&!jumped){
             for(auto const& r:rects)if(r.solid()&&!r.slope&&s.x+half>r.left&&s.x-half<r.right){
-                float surface=r.high(s.x-half,s.x+half);
-                float before=r.high(oldX-half,oldX+half);
-                if(oldY-bodyHalf>=before-1.4f&&s.y-bodyHalf<=surface)
-                    landing=std::max(landing,surface+bodyHalf);
+                float surface=s.g>0?r.high(s.x-half,s.x+half):r.low(s.x-half,s.x+half);
+                float before=s.g>0?r.high(oldX-half,oldX+half):r.low(oldX-half,oldX+half);
+                if((oldY-before)*s.g>=bodyHalf-1.4f&&(s.y-surface)*s.g<=bodyHalf)
+                    landing=std::max(landing,surface*s.g+bodyHalf);
             }
-            if(s.y<=landing&&oldY>=landing-2.f){s.y=landing;s.v=0;s.ground=true;}
-            for(auto const& r:rects)if(r.slope&&r.floorSlope&&r.solid()&&s.x>=r.left&&s.x<=r.right){
-                float before=r.surface(oldX)+bodyHalf,after=r.surface(s.x)+bodyHalf;
-                if(oldY>=before-3.f&&s.y<=after+1.f&&(!jumped)){
-                    s.y=after;s.v=0;s.ground=true;support=&r;
+            if(s.y*s.g<=landing&&oldY*s.g>=landing-2.f){s.y=landing*s.g;s.v=0;s.ground=true;}
+            for(auto const& r:rects)if(r.slope&&r.floorSlope==(s.g>0)&&r.solid()&&s.x>=r.left&&s.x<=r.right){
+                float before=r.surface(oldX)*s.g+bodyHalf,after=r.surface(s.x)*s.g+bodyHalf;
+                if(oldY*s.g>=before-3.f&&s.y*s.g<=after+1.f&&!jumped){
+                    s.y=after*s.g;s.v=0;s.ground=true;support=&r;
                 }
             }
         }
@@ -150,21 +151,21 @@ class CubePlanner{
     static std::uint64_t key(State const& s){
         auto y=static_cast<std::int64_t>(std::floor(s.y/3.f));
         auto v=static_cast<int>(std::clamp(std::floor((s.v+30.f)/.4f),0.f,150.f));
-        return ((static_cast<std::uint64_t>(y+1000000)*152+v)*4+2*s.ground+s.held)^(s.used*0x9e3779b97f4a7c15ULL);
+        return ((static_cast<std::uint64_t>(y+1000000)*152+v)*16+8*(s.g<0)+4*s.orbArmed+2*s.ground+s.held)^(s.used*0x9e3779b97f4a7c15ULL);
     }
     static bool better(State const& a,State const& b){
         if(a.survived!=b.survived)return a.survived>b.survived;
         return a.cost<b.cost;
     }
-    static State branch(bool first,float x,float y,float v,bool grounded,bool held,PhysicsEstimate const& model,std::vector<Rect> const& rects,float padding,MistakeMemory const* memory){
-        State initial;initial.x=x;initial.y=y;initial.v=v;initial.ground=grounded;initial.held=held;initial.first=first;initial.points[0]={x,y};
+    static State branch(bool first,float x,float y,float v,bool grounded,bool held,PhysicsEstimate const& model,std::vector<Rect> const& rects,float padding,MistakeMemory const* memory,bool buffered){
+        State initial;initial.x=x;initial.y=y;initial.v=v;initial.ground=grounded;initial.held=held;initial.g=model.flipped?-1.f:1.f;initial.orbArmed=held&&buffered;initial.first=first;initial.points[0]={x,y};
         State best=initial;std::vector<State> beam{initial};
         for(int j=0;j<segments&&!beam.empty();++j){
             std::vector<State> next;next.reserve(beam.size()*2);
             for(auto const& old:beam)for(bool down:{false,true}){
                 if(!j&&down!=first)continue;
-                auto s=old;s.cost+=down?.045f:0.f;if(down!=old.held)s.cost+=.035f;s.held=down;
-                if(memory)s.cost+=memory->penalty(s.x,s.y,s.v,Mode::Cube,s.ground,false,down)*1.8f;
+                auto s=old;s.cost+=down?.045f:0.f;if(down!=old.held)s.cost+=.035f;if(down&&!old.held)s.orbArmed=true;if(!down)s.orbArmed=false;s.held=down;
+                if(memory)s.cost+=memory->penalty(s.x,s.y,s.v,Mode::Cube,s.ground,s.g<0,down)*1.8f;
                 bool alive=true;
                 for(int k=0;k<stride;++k)if(!step(s,down,model,rects,padding,memory)){alive=false;break;}
                 if(s.count<s.points.size())s.points[s.count++]={s.x,s.y};
@@ -181,17 +182,17 @@ public:
     static constexpr int horizonTicks=horizon;
     static std::vector<PPoint> freeArc(float x,float y,bool ground,PhysicsEstimate const& p){
         std::vector<PPoint> arc{{x,y}};float baseline=ground?y:p.floor;
-        float v=ground?p.jump:p.velocity;
+        float g=p.flipped?-1.f:1.f;float v=ground?p.jump*g:p.velocity;
         for(int t=1;t<=horizon;++t){
-            x+=p.speed;y+=v;v=std::max(-3.75f,v-p.gravity);
-            if(v<0&&y<=baseline){arc.push_back({x,baseline});break;}
+            x+=p.speed;y+=v;v=std::clamp(v-p.gravity*g,-3.75f,3.75f);
+            if(v*g<0&&(y-baseline)*g<=0){arc.push_back({x,baseline});break;}
             if(t%2==0)arc.push_back({x,y});
         }
         return arc;
     }
-    Prediction plan(float x,float y,bool grounded,bool held,PhysicsEstimate const& model,std::vector<Rect> const& all,float padding=0,MistakeMemory const* memory=nullptr,float bias=0)const{
-        auto up=branch(false,x,y,model.velocity,grounded,held,model,all,padding,memory);
-        auto down=branch(true,x,y,model.velocity,grounded,held,model,all,padding,memory);
+    Prediction plan(float x,float y,bool grounded,bool held,PhysicsEstimate const& model,std::vector<Rect> const& all,float padding=0,MistakeMemory const* memory=nullptr,float bias=0,bool buffered=false)const{
+        auto up=branch(false,x,y,model.velocity,grounded,held,model,all,padding,memory,buffered);
+        auto down=branch(true,x,y,model.velocity,grounded,held,model,all,padding,memory,buffered);
         if(up.survived==down.survived)down.cost-=bias;
         bool press=better(down,up);auto const& a=press?down:up;auto const& b=press?up:down;
         Prediction p;p.held=press;p.valid=true;p.safeTicks=a.survived;p.rejectedTicks=b.survived;
@@ -200,7 +201,7 @@ public:
         p.ballistic=freeArc(x,y,grounded,model);
         if(grounded&&!p.ballistic.empty()){
             p.jumpRange=p.ballistic.back().x-x;
-            for(auto q:p.ballistic)p.jumpHeight=std::max(p.jumpHeight,q.y-y);
+            for(auto q:p.ballistic)p.jumpHeight=std::max(p.jumpHeight,(q.y-y)*(model.flipped?-1.f:1.f));
         }
         return p;
     }
@@ -357,10 +358,11 @@ class PredictLearner : public LocalLearner {
     std::unordered_set<unsigned> activated;
     unsigned pendingInteraction=0;
     float pendingV=0,pendingImpulse=0;
+    bool pendingGravity=false,pendingFlipped=false,actualOrbArmed=false,lastActualHeld=false;
     Tick pendingTick=-1;
     static unsigned pattern(Rect const& r){return (r.top-r.bottom>35?3:0)+(r.right-r.left>65?2:r.right-r.left>32?1:0);}
 public:
-    TeachingMemory teacher;
+    TeachingMemory teacher,practice;
     std::array<MistakeMemory,2> dualMistakes;
     Prediction secondaryPrediction;
     bool dualActive=false;
@@ -372,7 +374,7 @@ public:
     std::vector<Rect> visible;
     explicit PredictLearner(std::uint32_t seed=std::random_device{}()):LocalLearner(seed){}
     void setDual(bool value){
-        if(value==dualActive)return;dualActive=value;waveMotion.reset();resetAction();inCube=false;planning=false;planTick=-1;shipTick=-1;physics.reset();prediction={};secondaryPrediction={};pendingInteraction=0;mistakes.begin();for(auto& m:dualMistakes)m.begin();
+        if(value==dualActive)return;dualActive=value;waveMotion.reset();resetAction();inCube=false;planning=false;planTick=-1;shipTick=-1;physics.reset();prediction={};secondaryPrediction={};pendingInteraction=0;actualOrbArmed=lastActualHeld=false;mistakes.begin();for(auto& m:dualMistakes)m.begin();
     }
     bool driveDual(SensorMap const& map,std::array<DualBody,2> const& b,bool button,Tick tick,float percent){
         setDual(true);noteBest(percent,tick);positive=percent+burstBonus;planning=true;current=b[0].mode;
@@ -385,10 +387,10 @@ public:
     void selectDual(bool down){for(auto p:{&prediction,&secondaryPrediction})if(p->valid&&p->held!=down){std::swap(p->path,p->rejected);std::swap(p->safeTicks,p->rejectedTicks);p->held=down;}held=down;}
     void observeDual(unsigned i,Sense const& s,DualBody const& b,bool down,Tick tick){dualMistakes[i].observe(s,b.x,b.y,b.nativeV*.25f,b.ground,b.flipped,down,tick,prediction.valid?std::max(0,prediction.safeTicks-static_cast<int>(std::max<Tick>(0,tick-planTick)/2)):0);}
     void outcomeDual(unsigned i,float x,float y,Mode mode,Tick tick,bool won,unsigned cause,int object){dualMistakes[i].finish(x,y,mode,tick,won,cause,object);}
-    void begin(bool partial=false){setDual(false);waveMotion.reset();for(auto& m:dualMistakes)m.begin();LocalLearner::begin(partial);mistakes.begin();physics.reset();prediction={};planTick=-1;shipTick=-1;inCube=false;planned=0;planning=false;familyX=-100000.f;visible.clear();activated.clear();pendingInteraction=0;pendingTick=-1;}
+    void begin(bool partial=false){setDual(false);waveMotion.reset();for(auto& m:dualMistakes)m.begin();LocalLearner::begin(partial);mistakes.begin();physics.reset();prediction={};planTick=-1;shipTick=-1;inCube=false;planned=0;planning=false;familyX=-100000.f;visible.clear();activated.clear();pendingInteraction=0;pendingTick=-1;actualOrbArmed=lastActualHeld=false;}
     bool drive(SensorMap const& map,Sense const& s,float x,float y,bool ground,bool flipped,bool button,Tick tick,float percent,float nativeVelocity,float nativeSpeed,float vehicleSize=1.f){
         setDual(false);
-        bool cube=s.mode==Mode::Cube&&!flipped;
+        bool cube=s.mode==Mode::Cube;
         if(!cube){
             if(inCube){resetAction();running=true;nextDecision=tick;held=false;physics.reset();pendingInteraction=0;}
             inCube=false;planning=false;visible=map.nearby(x,35,300);
@@ -420,17 +422,18 @@ public:
         if(!inCube){resetAction();running=true;nextDecision=tick;held=false;physics.reset();planTick=-1;inCube=true;}
         if(pendingInteraction&&tick>pendingTick){
             float v=nativeVelocity*.25f;
-            bool moved=pendingImpulse>0?(v>1.f&&v-pendingV>.45f):(v<-.8f&&pendingV-v>.45f);
-            if(moved){activated.insert(pendingInteraction);pendingInteraction=0;planTick=-1;}
+            bool moved=pendingGravity?flipped!=pendingFlipped:pendingImpulse>0?(v>1.f&&v-pendingV>.45f):(v<-.8f&&pendingV-v>.45f);
+            if(moved){activated.insert(pendingInteraction);pendingInteraction=0;actualOrbArmed=false;planTick=-1;}
             else if(tick-pendingTick>8)pendingInteraction=0;
         }
-        physics.observe(x,y,ground,button,tick,nativeVelocity,nativeSpeed);
-        bool wasPlanning=planning;planning=physics.hasFloor;
+        if(physics.flipped!=flipped){physics.reset();physics.flipped=flipped;planTick=-1;}
+        float g=flipped?-1.f:1.f;physics.observe(x,y*g,ground,button,tick,nativeVelocity*g,nativeSpeed);
+        bool wasPlanning=planning;planning=true;
         if(planning&&!wasPlanning){resetAction();running=true;nextDecision=tick;}
         noteBest(percent,tick);positive=percent+burstBonus;
         if(!planning)return LocalLearner::decide(s,x,tick,percent);
         if(planTick<0||tick-planTick>=(s.interactiveDistance<25.f?2:4)){
-            auto model=physics;planTick=tick;++planned;
+            auto model=physics;model.floor*=g;model.velocity*=g;model.flipped=flipped;planTick=tick;++planned;
             visible=map.nearby(x,50,std::max(230.f,model.speed*(CubePlanner::horizonTicks+5.f)+35.f));
             float nextX=1e9f;unsigned kind=0;
             for(auto const& r:visible)if(r.hazard&&r.right>=x&&r.left<nextX){nextX=r.left;kind=pattern(r);}
@@ -449,7 +452,7 @@ public:
                 +mistakes.generalPenalty(s,false)-mistakes.generalPenalty(s,true);
             auto remaining=visible;
             std::erase_if(remaining,[&](auto const& r){return r.identity&&activated.contains(r.identity);});
-            prediction=planner.plan(x,y,ground,button,model,remaining,pad,&mistakes,bias);
+            prediction=planner.plan(x,y,ground,button,model,remaining,pad,&mistakes,bias,actualOrbArmed);
 
         }
         held=prediction.held;current=s.mode;return held;
@@ -458,11 +461,12 @@ public:
     void observeActual(Sense const& s,float x,float y,float nativeV,bool ground,bool flipped,bool down,Tick tick){
         int safe=prediction.valid?std::max(0,prediction.safeTicks-static_cast<int>(std::max<Tick>(0,tick-planTick)/2)):0;
         mistakes.observe(s,x,y,nativeV*.25f,ground,flipped,down,tick,safe);
-        if(s.mode==Mode::Cube&&!flipped&&!pendingInteraction){
+        if(down&&!lastActualHeld)actualOrbArmed=true;if(!down)actualOrbArmed=false;lastActualHeld=down;
+        if(s.mode==Mode::Cube&&!pendingInteraction){
             for(auto const& r:visible){
-                float impulse=cubeImpulse(r.interactive,physics.jump);
-                if(!r.identity||activated.contains(r.identity)||!impulse||(!isPad(r.interactive)&&!down)||!r.activation(x,y))continue;
-                pendingInteraction=r.identity;pendingV=nativeV*.25f;pendingImpulse=impulse;pendingTick=tick;break;
+                float impulse=interactionVelocity(r.interactive,physics.jump,flipped?-1.f:1.f);
+                if(!r.identity||activated.contains(r.identity)||!modeledCubeInteraction(r.interactive)||(!isPad(r.interactive)&&(!down||!actualOrbArmed))||!r.activation(x,y))continue;
+                pendingInteraction=r.identity;pendingV=nativeV*.25f;pendingImpulse=impulse;pendingGravity=gravityInteraction(r.interactive);pendingFlipped=flipped;pendingTick=tick;break;
             }
         }
     }
@@ -510,6 +514,7 @@ public:
         if(!LocalLearner::save(path)||!mistakes.save(path))return false;
         for(unsigned i=0;i<2;++i){auto p=path;p+=i?".dual2":".dual1";if(!dualMistakes[i].save(p))return false;}
         auto teachPath=path;teachPath+=".teach";if(!teacher.save(teachPath))return false;
+        auto practicePath=path;practicePath+=".practice";if(!practice.save(practicePath))return false;
         auto target=path;target+=".physics";auto tmp=target;tmp+=".tmp";auto backup=target;backup+=".bak";
         std::ofstream out(tmp,std::ios::trunc);if(!out)return false;
         out.precision(10);out<<"PREDICT2 "<<physics.speed<<' '<<physics.gravity<<' '<<physics.jump<<' '<<physics.jumpSamples<<' '<<physics.gravitySamples<<' '<<physics.speedBand<<' '<<troubleX<<' '<<repeated;
@@ -524,6 +529,7 @@ public:
         if(!LocalLearner::load(path)||!mistakes.load(path))return false;
         for(unsigned i=0;i<2;++i){auto p=path;p+=i?".dual2":".dual1";if(!dualMistakes[i].load(p))return false;}
         auto teachPath=path;teachPath+=".teach";if(!teacher.load(teachPath))return false;
+        auto practicePath=path;practicePath+=".practice";if(!practice.load(practicePath))return false;
         auto target=path;target+=".physics";std::ifstream in(target);
         if(!in)return !std::filesystem::exists(target);
         std::string magic;float v,g,j,x;unsigned js,gs,r;int band=1;std::array<float,6> rs{};
