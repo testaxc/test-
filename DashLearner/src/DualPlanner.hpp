@@ -114,8 +114,9 @@ class DualPlanner {
         return best;
     }
 public:
-    static DualPlan plan(std::array<DualBody,2> const& b,bool held,std::vector<Rect> const& rs,std::array<MistakeMemory,2> const* memory=nullptr){
+    static DualPlan plan(std::array<DualBody,2> const& b,bool held,std::vector<Rect> const& rs,std::array<MistakeMemory,2> const* memory=nullptr,float bias=0){
         auto up=branch(b,held,false,rs,memory),down=branch(b,held,true,rs,memory);
+        if(down.alive==up.alive)down.cost-=std::clamp(bias,-6.f,6.f);
         bool press=better(down,up);auto& a=press?down:up;auto& r=press?up:down;
         DualPlan result;
         for(unsigned i=0;i<2;++i){auto& p=i?result.second:result.first;

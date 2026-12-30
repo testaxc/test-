@@ -380,7 +380,8 @@ public:
         setDual(true);noteBest(percent,tick);positive=percent+burstBonus;planning=true;current=b[0].mode;
         if(planTick<0||tick-planTick>=8||!prediction.valid){
             planTick=tick;++planned;float left=std::min(b[0].x,b[1].x),right=std::max(b[0].x,b[1].x);visible=map.nearby(left,55,right-left+260);
-            auto p=DualPlanner::plan(b,button,visible,&dualMistakes);prediction=std::move(p.first);secondaryPrediction=std::move(p.second);
+            float bias=0;for(unsigned i=0;i<2;++i){auto const& a=b[i];auto s=map.sample(a.x,a.y,a.nativeV,a.setting,a.ground,a.flipped,button,a.mode);bias+=dualMistakes[i].generalPenalty(s,false)-dualMistakes[i].generalPenalty(s,true);}
+            auto p=DualPlanner::plan(b,button,visible,&dualMistakes,bias);prediction=std::move(p.first);secondaryPrediction=std::move(p.second);
         }
         held=prediction.held;return held;
     }
@@ -408,7 +409,7 @@ public:
                 }
                 if(planTick<0||tick-planTick>=(s.mode==Mode::Wave?2:8)||!prediction.valid){
                     planTick=tick;
-                    float bias=transferValue(s,LocalAction::HoldShort)-transferValue(s,LocalAction::Wait)
+                    float bias=binaryTransferBias(s)
                         +mistakes.generalPenalty(s,false)-mistakes.generalPenalty(s,true);
                     if(s.mode==Mode::Wave)prediction=WavePlanner::plan(x,y,waveMotion.speed,waveMotion.ratio,flipped,button,vehicleSize,waveMotion.age(tick),visible,&mistakes,bias);
                     else prediction=FlightPlanner::plan(s.mode,x,y,nativeVelocity,nativeSpeed,flipped,button,vehicleSize,visible,shipRise,shipFall,bias,&mistakes);
@@ -448,7 +449,7 @@ public:
                 pad+=variations[repeated%5];
                 model.jump*=1.f+.025f*variations[repeated%5];
             }
-            float bias=transferValue(s,LocalAction::HoldShort)-transferValue(s,LocalAction::Wait)
+            float bias=binaryTransferBias(s)
                 +mistakes.generalPenalty(s,false)-mistakes.generalPenalty(s,true);
             auto remaining=visible;
             std::erase_if(remaining,[&](auto const& r){return r.identity&&activated.contains(r.identity);});
@@ -498,7 +499,7 @@ public:
     void outcome(float x,float y,Mode mode,Tick tick,bool won,unsigned cause,int object){
         mistakes.finish(x,y,mode,tick,won,cause,object);
     }
-    void importKnowledge(std::filesystem::path own){LocalLearner::importKnowledge(own);mistakes.import(own);}
+    void importKnowledge(std::filesystem::path own){LocalLearner::importKnowledge(own);mistakes.import(own);for(unsigned i=0;i<2;++i){auto p=own;p+=i?".dual2":".dual1";dualMistakes[i].import(p);}}
     bool finish(Score score,bool won,float x){
         if(!running)return false;
         if(!won&&inCube){

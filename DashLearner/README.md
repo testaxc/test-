@@ -1,4 +1,4 @@
-# Dash Learner v0.6.11 — Geode source
+# Dash Learner v0.6.12 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -101,3 +101,9 @@ Orbs, pads, and portals are indexed separately from solids/hazards. The overlay 
 - Pausing freezes new decisions and keeps the training attempt alive. Resume continues instead of aborting. The independent pause latch guards against late physics callbacks.
 - Cube prediction handles blue/green gravity orbs and blue gravity pads, upside-down cube acceleration, and buffered/consumed orb inputs. These are approximate simulated effects, not exact native orb or special dash/teleport physics.
 - Old saves are compatible, and clearing V3 clears learned practice samples. Moving or editing StartPos objects may change the existing level-content save key; use a single unchanged editor level for shared lessons.
+
+## v0.6.12 — Global saves, skill transfer and noclip learning
+- Saves > Clear All archives all models, history, demonstrations, practice memories, physics calibration and mistakes across every recognised level in the active session slot. Confirm twice. Other slots and unrelated files are left intact.
+- Existing exact context knowledge is weighted more strongly. A transient similar-geometry index is derived from older saved knowledge without changing the format or duplicating imported data. It preserves mode, distance, gravity, ground, input state, velocity, and interaction identity. Familiar local situations explore less but continue adapting; predicted survival takes priority. Dual mistake memories are also imported independently.
+- NC in pause menu marks an external noclip run as learning-only. It does not enable or change noclip itself. V3 additionally suspects noclip after sustained deep hazard/solid overlap or a prevented native death callback; detection is heuristic and can miss or falsely flag objects. Use NC explicitly for reliable score isolation. Suspected/marked runs cannot record full wins or bests. Unsafe collision stretches and their run-up/recovery are excluded from section memories. Practice and StartPos continue using the same guarded section memory.
+- Old saves still load. Noclip history has runKind 3; earlier versions may skip these rows.

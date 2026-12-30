@@ -32,7 +32,7 @@ class WavePlanner {
                     s.age=0;++s.switches;
                 }
                 s.held=down;
-                if(j==0&&down)s.cost-=std::clamp(bias,-3.f,3.f)*.35f;
+                if(j==0&&down)s.cost-=std::clamp(bias,-6.f,6.f)*.5f;
                 if(memory){
                     float v=(old.held?1.f:-1.f)*speed*ratio*sign;
                     s.cost+=memory->penalty(x+j*speed,s.y,v,Mode::Wave,false,flipped,down)*1.4f;

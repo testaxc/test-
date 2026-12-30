@@ -18,7 +18,7 @@ struct LocalState {
 class LocalLearner {
     struct Decision{std::uint64_t key;LocalAction action;float x;Tick tick;std::uint64_t general=0;};
     std::mt19937 rng;
-    std::unordered_map<std::uint64_t,LocalState> states, general, imported;
+    std::unordered_map<std::uint64_t,LocalState> states, general, imported, importedCoarse;
     std::deque<Decision> transferable;
     std::vector<Decision> demoPending;
     Tick demoTick=-100;
@@ -71,15 +71,38 @@ public:
             k|=(std::uint64_t(static_cast<unsigned>(s.interactive)*8+distanceBin(s.interactiveDistance)+1)<<48);
         return k;
     }
+    // Derive a second, less brittle context from the legacy exact key. Keep
+    // mode, velocity, gravity, held/ground, exact distance bins, speed, and
+    // interaction identity. Group only neighbouring geometry bins.
+    static std::uint64_t coarseKey(std::uint64_t exact){
+        auto interactive=exact>>48;auto k=exact&((std::uint64_t(1)<<48)-1);
+        auto flags=k%8;k/=8;auto velocity=k%3;k/=3;
+        std::array<unsigned,9> bins{};
+        for(int i=8;i>=0;--i){bins[i]=static_cast<unsigned>(k%4);k/=4;}
+        auto solid=k%6;k/=6;auto hazard=k%6;k/=6;
+        std::uint64_t out=(k*6+hazard)*6+solid;
+        for(unsigned i=0;i<bins.size();++i)out=out*4+(i==6?bins[i]:bins[i]/2);
+        return (((out*3+velocity)*8+flags)&((std::uint64_t(1)<<48)-1))|(interactive<<48);
+    }
     std::size_t importedCount()const{return imported.size();}
+    std::size_t similarCount()const{return importedCoarse.size();}
     float transferValue(Sense const& s,LocalAction a)const{
-        auto k=generalKey(s);float total=0;
-        for(auto table:{&general,&imported}){
-            auto it=table->find(k);
-            if(it!=table->end()){auto i=idx(a);float n=it->second.visits[i];
-                total+=std::clamp(it->second.value[i],-4.f,4.f)*std::min(1.f,n/4.f)*.35f;}
-        }
-        return total;
+        auto k=generalKey(s);auto i=idx(a);
+        auto score=[&](auto const& table,std::uint64_t key,float weight,float visits){
+            auto it=table.find(key);if(it==table.end())return 0.f;
+            float confidence=std::min(1.f,it->second.visits[i]/visits);
+            return std::clamp(it->second.value[i],-4.f,4.f)*confidence*weight;
+        };
+        float exact=score(imported,k,1.05f,5.f);
+        auto match=imported.find(k);
+        // Only fall back to similar geometry when exact evidence is scarce.
+        float trust=match==imported.end()?0.f:std::min(1.f,match->second.visits[i]/5.f);
+        return score(general,k,.55f,4.f)+exact+(1.f-trust)*score(importedCoarse,coarseKey(k),.65f,12.f);
+    }
+    float binaryTransferBias(Sense const& s)const{
+        float hold=std::max({transferValue(s,LocalAction::HoldShort),transferValue(s,LocalAction::HoldLong),.8f*transferValue(s,LocalAction::Tap)});
+        float up=std::max(transferValue(s,LocalAction::Wait),transferValue(s,LocalAction::Release));
+        return std::clamp(hold-up,-6.f,6.f);
     }
     void learnGeneral(Decision const& d,float reward){
         if(!d.general)return;
@@ -155,7 +178,7 @@ public:
         std::filesystem::remove(bak,ec);return true;
     }
     void importKnowledge(std::filesystem::path own){
-        imported.clear();own+=".general";
+        imported.clear();importedCoarse.clear();own+=".general";
         auto filename=own.filename().string();
         // level- + sixteen hex digits; the remainder determines slot and model.
         if(filename.size()<22)return;
@@ -173,6 +196,16 @@ public:
                     unsigned n=std::min(s.visits[i],1000u),prev=d.visits[i];
                     if(n){d.value[i]=(d.value[i]*prev+s.value[i]*n)/(prev+n);d.visits[i]=std::min(1000000u,prev+n);}
                 }
+            }
+        }
+        // Build a transient similarity index after exact imports; never write
+        // another level's imported votes back as if they were fresh experience.
+        for(auto const& [k,st]:imported){
+            auto key=coarseKey(k);if(importedCoarse.size()>=stateLimit&&!importedCoarse.contains(key))continue;
+            auto& dest=importedCoarse[key];
+            for(unsigned i=0;i<actionCount;++i){
+                unsigned n=std::min(st.visits[i],1000u),prev=dest.visits[i];if(!n)continue;
+                dest.value[i]=(dest.value[i]*prev+st.value[i]*n)/(prev+n);dest.visits[i]=std::min(1000000u,prev+n);
             }
         }
     }
@@ -216,7 +249,11 @@ public:
         float d=std::min(s.hazardDistance,s.solidDistance);
         bool flying=s.mode==Mode::Ship||s.mode==Mode::Wave||s.mode==Mode::Swing||s.mode==Mode::Ufo;
         // Avoid randomly jumping in long empty grounded stretches. Explore at obstacles or in flight.
-        if(explore&&(d<130||flying)&&rng()%100<(repeated>=6?40:25))return static_cast<LocalAction>(rng()%actionCount);
+        float first=-100.f,second=-100.f;
+        for(unsigned i=0;i<actionCount;++i){float v=transferValue(s,static_cast<LocalAction>(i));if(v>first){second=first;first=v;}else second=std::max(second,v);}
+        bool familiar=first>.65f&&first-second>.35f;
+        unsigned exploreRate=repeated>=6?(familiar?22:40):(familiar?8:25);
+        if(explore&&(d<130||flying)&&rng()%100<exploreRate)return static_cast<LocalAction>(rng()%actionCount);
         unsigned chosen=0;float score=-100.f;
         for(unsigned i=0;i<actionCount;++i){
             unsigned visits=it==states.end()?0:it->second.visits[i];

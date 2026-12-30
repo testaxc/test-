@@ -23,12 +23,12 @@ struct Trial {
     std::uint64_t inputs=0;
     float reward=0,penalty=0,startPercent=0;
     unsigned player=1;bool dual=false;
-    unsigned runKind=0; // 0 full, 1 practice, 2 startpos
+    unsigned runKind=0; // 0 full, 1 practice, 2 startpos, 3 noclip learning
     bool valid()const{
         return attempt>0 && std::isfinite(percent)&&percent>=0&&percent<=100
             &&std::isfinite(seconds)&&seconds>=0
             &&std::isfinite(x)&&std::isfinite(y)&&std::isfinite(velocity)&&std::isfinite(hazard)
-            &&player>=1&&player<=2&&runKind<=2&&std::isfinite(startPercent)&&startPercent>=0&&startPercent<=100
+            &&player>=1&&player<=2&&runKind<=3&&std::isfinite(startPercent)&&startPercent>=0&&startPercent<=100
             &&std::isfinite(reward)&&reward>=0&&std::isfinite(penalty)&&penalty>=0
             &&static_cast<unsigned>(mode)<modes&&static_cast<unsigned>(outcome)<4;
     }

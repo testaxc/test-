@@ -16,6 +16,7 @@
 #include "History.hpp"
 #include "Sessions.hpp"
 #include "DecisionTrace.hpp"
+#include "NoclipGuard.hpp"
 #include <Geode/ui/Popup.hpp>
 
 using namespace geode::prelude;
@@ -41,7 +42,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         dash::PredictLearner predict;
         dash::SensorMap sensors;
         dash::Sense sense;
-        dash::DecisionTrace decisions;
+        dash::DecisionTrace decisions;dash::NoclipGuard noclip;
         bool liveDecision=false;
         CCLabelBMFont* liveText=nullptr;
         dash::History neuroHistory, timingHistory, localHistory, predictHistory;
@@ -57,7 +58,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         double startTime=0;
         unsigned runKind=0;
         bool needSegment=false,pausedByHook=false;
-        float practiceReached=0,practiceBankX=0;
+        float practiceReached=0,practiceBankX=0,safeProgress=0,lastProgress=0;
         std::uint64_t pulses=0;
         CCLayerColor* panel=nullptr;
         CCLabelBMFont* title=nullptr;
@@ -89,9 +90,11 @@ class $modify(DashLearnerLayer, PlayLayer) {
             m_levelSettings && !m_levelSettings->m_platformerMode &&
             !m_levelSettings->m_twoPlayerMode;
     }
-    unsigned runKind(){return m_isPracticeMode?1u:m_startPosObject?2u:0u;}
+    unsigned runKind(){return m_fields->noclip.invalid()?3u:m_isPracticeMode?1u:m_startPosObject?2u:0u;}
     bool partialMode(){return runKind()!=0;}
-    float runProgress(){auto f=m_fields.self();return std::max(0.f,f->peak-f->startPercent);}
+    bool noclipLearning(){return m_fields->noclip.manual;}
+    bool toggleNoclipLearning(){auto f=m_fields.self();if(f->teaching)stopTeaching();if(f->armed)stopTraining("Noclip mode changed");f->noclip.manual=!f->noclip.manual;f->noclip.reset();if(f->noclip.manual)f->training=3;refreshHud();return f->noclip.manual;}
+    float runProgress(){auto f=m_fields.self();return f->runKind==3?f->safeProgress:std::max(0.f,f->peak-f->startPercent);}
     bool isArmed(){return m_fields->armed;}
     bool canTrain(){return m_fields->ready && eligible();}
     unsigned trainingMode(){return m_fields->training;}
@@ -123,12 +126,12 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(!persist()||!f->sessions.select(slot)){refreshHud();return false;}
         applySession(slot,std::move(loaded));f->message="Loaded";refreshHud();return true;
     }
-    bool clearSelected(int mode){
+    bool clearSelected(int mode,bool global=false){
         auto f=m_fields.self();if(!canTrain())return false;
         if(f->teaching)stopTeaching();
         f->armed=false;abortEpisode();sendButton(false);
         if(!persist()){refreshHud();return false;}
-        if(!f->sessions.clear(f->slot,mode)){refreshHud();return false;}
+        if(!(global?f->sessions.clearAcrossLevels(f->slot):f->sessions.clear(f->slot,mode))){refreshHud();return false;}
         // In-memory state must also be reset, or the next save would resurrect it.
         auto paths=f->sessions.paths(f->slot);
         dash::SessionData loaded;
@@ -240,6 +243,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
     bool finishEpisode(bool success,float x){
         auto f=m_fields.self();
         dash::Score score{runProgress(),f->tick,f->elapsed};
+        if(success&&f->runKind==3&&f->training==3){f->predict.abort();return false;}
         return f->training==3?f->predict.finish(score,success,x):f->training==2?f->local.finish(score,success,x):f->training==1?f->neuro.finish(score,success):f->learner.finish(score,success);
     }
 
@@ -351,9 +355,10 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(f->training==3&&!f->teaching&&f->predict.mistakes.size()&&f->message=="TRAINING")
             title=fmt::format("S{} | V3 | {} lessons / {} fixes",f->slot,f->predict.mistakes.size(),f->predict.mistakes.corrections);
         if(f->training==3&&sharedDual()&&!f->teaching&&f->message=="TRAINING")title=fmt::format("S{} | V3 DUAL | {} lessons",f->slot,f->predict.dualMistakes[0].size()+f->predict.dualMistakes[1].size());
-        if(f->runKind&&!f->teaching)title=fmt::format("S{} | {} | {:.1f}% START",f->slot,f->runKind==1?"PRACTICE":"STARTPOS",f->startPercent);
-        if(f->runKind&&!f->teaching&&f->training==3)title=fmt::format("{} {:.1f}% | {} learned",f->runKind==1?"PRACTICE":"STARTPOS",f->startPercent,f->predict.practice.size());
-        if(v2&&!f->teaching&&v.burstActive(f->tick))title=fmt::format("S{} | NEW BEST +20",f->slot);
+        if(f->runKind&&!f->teaching)title=fmt::format("S{} | {} | {:.1f}% START",f->slot,f->runKind==3?"NOCLIP":f->runKind==1?"PRACTICE":"STARTPOS",f->startPercent);
+        if(f->runKind&&!f->teaching&&f->training==3)title=fmt::format("{} {:.1f}% | {} learned",f->runKind==3?"NOCLIP":f->runKind==1?"PRACTICE":"STARTPOS",f->startPercent,f->predict.practice.size());
+        if(f->noclip.blocked&&(f->armed||f->teaching))title="NOCLIP / UNSAFE - MEMORY BLOCKED";
+        if(v2&&!f->teaching&&v.burstActive(f->tick)&&!f->noclip.invalid())title=fmt::format("S{} | NEW BEST +20",f->slot);
         f->title->setColor(v2&&!f->teaching&&v.burstActive(f->tick)?ccColor3B{255,208,70}:ccColor3B{126,230,157});
         f->title->setString(title.c_str());
         f->title->setScale(.29f);
@@ -429,6 +434,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(!f->ready||!f->teaching||trainingPaused()||!m_player1||m_player1->m_isDead||button!=static_cast<int>(PlayerButton::Jump))return;
         if(down&&!f->manualHeld)++f->pulses;
         f->manualHeld=down;
+        if(f->noclip.blocked)return;
         f->predict.setDual(sharedDual());auto e=manualState(down);f->teachReached=std::max(f->teachReached,e.x);f->predict.teacher.observe(e);
         auto tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
         auto sense=f->sensors.sample(e.x,e.y,e.vy,m_player1->m_playerSpeed,e.ground,e.flipped,e.held,e.mode);
@@ -440,7 +446,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         f->origin=static_cast<dash::Tick>(m_gameState.m_currentProgress);
         f->startTime=static_cast<double>(m_attemptTime);
         f->startPercent=f->runKind?std::clamp(static_cast<float>(getCurrentPercent()),0.f,100.f):0.f;
-        f->peak=f->startPercent;f->elapsed=0;f->tick=0;f->pulses=0;
+        f->peak=f->startPercent;f->safeProgress=0;f->lastProgress=f->startPercent;f->elapsed=0;f->tick=0;f->pulses=0;
         // Time-based plans depend on the original start. Use the predictive
         // learner for checkpoints/StartPos rather than polluting saved timing plans.
         if(f->runKind)f->training=3;
@@ -453,7 +459,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
     void resetLevel() {
         auto f=m_fields.self();
         if(f->ready){if(f->teaching)commitTeaching();sendButton(false);abortEpisode();f->frozenVisual=false;f->snapshot={};f->demonstrating=false;}
-        PlayLayer::resetLevel();f->pausedByHook=false;
+        PlayLayer::resetLevel();f->pausedByHook=false;f->noclip.reset();
         if(!f->ready)return;
         f->peak=0;f->elapsed=0;f->tick=0;f->pulses=0;
         if(f->teaching&&eligible()){beginTeachingSegment();f->message="MANUAL TEACH";}
@@ -466,13 +472,42 @@ class $modify(DashLearnerLayer, PlayLayer) {
     std::vector<dash::DecisionFrame> failedDecisions(){return m_fields->decisions.lastFailure();}
     bool liveInspector(){return m_fields->liveDecision;}
     bool toggleLiveInspector(){auto f=m_fields.self();f->liveDecision=!f->liveDecision;refreshHud();return f->liveDecision;}
+    void markNoclip(){
+        auto f=m_fields.self();if(!f->noclip.invalid())return;
+        if(f->training==3){
+            f->runKind=3;f->predict.segmentRun=true;f->predict.burstBonus=0;
+        }
+    }
+    void discardUnsafeTail(){
+        auto f=m_fields.self();bool manual=f->manualHeld;
+        if(f->teaching){commitTeaching();f->manualHeld=manual;}
+        else bankPractice(false);
+        f->predict.practice.clearPending();f->predict.clearDemo();
+        f->predict.mistakes.begin();for(auto& m:f->predict.dualMistakes)m.begin();
+        f->predict.resetAction();
+    }
+    bool checkNoclip(){
+        auto f=m_fields.self();if(!m_player1)return false;
+        auto b=body(m_player1);auto tick=static_cast<dash::Tick>(m_gameState.m_currentProgress);
+        auto deepHazard=[&](dash::DualBody const& p){
+            for(auto const& r:f->sensors.nearby(p.x,8,8))if(!r.isInteractive()&&r.overlaps(p.x,p.y,2.f,2.f))return true;
+            return false;
+        };
+        bool hit=deepHazard(b)||(sharedDual()&&deepHazard(body(m_player2)));
+        bool wasBlocked=f->noclip.blocked,wasInvalid=f->noclip.invalid();
+        bool safe=f->noclip.observe(tick,b.x,hit);
+        // A single real collision must still train ordinary death memory.
+        if(!f->noclip.invalid())return true;
+        if(!safe&&(!wasBlocked||!wasInvalid))discardUnsafeTail();
+        markNoclip();return safe;
+    }
     void bankPractice(bool complete,bool keepTail=false){
         auto f=m_fields.self();if(f->training!=3||!f->runKind||!f->predict.practice.queued())return;
         auto count=f->predict.practice.commit(f->practiceReached,complete,keepTail);
         if(count&&!persist())log::warn("Dash Learner: practice lessons could not be saved");
     }
     void recordPractice(bool down){
-        auto f=m_fields.self();if(!f->runKind||!m_player1)return;
+        auto f=m_fields.self();if(!f->runKind||!m_player1||f->noclip.blocked)return;
         auto e=manualState(down);f->practiceReached=std::max(f->practiceReached,e.x);f->predict.practice.observe(e);
         // Save a verified prefix periodically; leave the uncertain final approach queued.
         if(f->practiceReached-f->practiceBankX>=600.f){bankPractice(false,true);f->practiceBankX=f->practiceReached;}
@@ -506,7 +541,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(f->teaching){
             if(!eligible()){stopTeaching();return;}
             if(!m_player1||m_player1->m_isDead||(sharedDual()&&m_player2->m_isDead))return;
-            f->predict.setDual(sharedDual());auto e=manualState(f->manualHeld);f->teachReached=std::max(f->teachReached,e.x);
+            if(!checkNoclip())return;f->predict.setDual(sharedDual());auto e=manualState(f->manualHeld);f->teachReached=std::max(f->teachReached,e.x);
             f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
             f->elapsed=std::max(0.,static_cast<double>(m_attemptTime)-f->startTime);f->peak=std::max(f->peak,static_cast<float>(getCurrentPercent()));
             f->predict.teacher.observe(e);
@@ -531,6 +566,8 @@ class $modify(DashLearnerLayer, PlayLayer) {
         f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
         f->elapsed=std::max(0.,static_cast<double>(m_attemptTime)-f->startTime);
         f->peak=std::max(f->peak,static_cast<float>(getCurrentPercent()));
+        bool safeLearning=f->training!=3||checkNoclip();
+        if(safeLearning)f->safeProgress+=std::max(0.f,f->peak-f->lastProgress);f->lastProgress=f->peak;
         if(f->training==3&&sharedDual()){
             std::array<dash::DualBody,2> b{body(m_player1),body(m_player2)};
             f->sense=sample(b[0],f->held);
@@ -544,7 +581,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             }
             f->demonstrating=advised.has_value();
             if(advised){decision=*advised;f->predict.selectDual(decision);}
-            logDecision(planned,decision,advised?1:matched?2:0,false,practice);recordPractice(decision);observeDual(decision,f->tick);sendButton(decision);
+            logDecision(planned,decision,advised?1:matched?2:0,false,practice);recordPractice(decision);if(safeLearning)observeDual(decision,f->tick);else f->predict.resetAction();sendButton(decision);
         }else if(f->training==3){
             auto mode=playerMode();auto p=m_player1->getPosition();
             f->sense=f->sensors.sample(p.x,p.y,static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed,m_player1->m_isOnGround,m_player1->m_isUpsideDown,f->held,mode);
@@ -566,10 +603,10 @@ class $modify(DashLearnerLayer, PlayLayer) {
                 if(pred.valid&&pred.held!=decision){std::swap(pred.path,pred.rejected);std::swap(pred.safeTicks,pred.rejectedTicks);pred.held=decision;}
                 f->predict.held=decision;f->demonstrating=false;
             }
-            if(f->predict.planning||mode==dash::Mode::Wave||mode==dash::Mode::Ship)
+            if(safeLearning&&(f->predict.planning||mode==dash::Mode::Wave||mode==dash::Mode::Ship))
                 f->predict.planDecision(f->sense,p.x,f->tick,decision);
             logDecision(planned,decision,advised?1:matched?2:0,veto,practice);recordPractice(decision);
-            f->predict.observeActual(f->sense,p.x,p.y,nativeV,grounded,flipped,decision,f->tick);
+            if(safeLearning)f->predict.observeActual(f->sense,p.x,p.y,nativeV,grounded,flipped,decision,f->tick);else f->predict.resetAction();
             sendButton(decision);
         }else if(f->training==2){
             auto mode=playerMode();auto p=m_player1->getPosition();
@@ -749,7 +786,13 @@ class $modify(DashLearnerLayer, PlayLayer) {
         }
         auto trial=candidate?captureTrial(player,object,false):dash::Trial{};
         f->resolvingDeath=true;PlayLayer::destroyPlayer(player,object);f->resolvingDeath=false;
-        if(!candidate||!(player->m_isDead||(m_player1&&m_player1->m_isDead)||(dual&&m_player2&&m_player2->m_isDead)))return;
+        if(!candidate)return;
+        if(!(player->m_isDead||(m_player1&&m_player1->m_isDead)||(dual&&m_player2&&m_player2->m_isDead))){
+            if(f->training==3&&object&&(trial.outcome==dash::Outcome::Hazard||trial.outcome==dash::Outcome::Solid)){
+                discardUnsafeTail();f->noclip.preventDeath(m_player1?m_player1->getPositionX():trial.x);markNoclip();
+            }
+            return;
+        }
         f->deathRecorded=true;
         if(f->training==3){
             auto& memory=dual?f->predict.dualMistakes[who]:f->predict.mistakes;
@@ -773,11 +816,11 @@ class $modify(DashLearnerLayer, PlayLayer) {
             f->peak=100;f->elapsed=std::max(0.,static_cast<double>(m_attemptTime)-f->startTime);
             f->tick=std::max<dash::Tick>(0,static_cast<dash::Tick>(m_gameState.m_currentProgress)-f->origin);
             auto trial=captureTrial(m_player1,nullptr,true);
-            f->decisions.finish(true,1,-1,"Complete",0,0);bankPractice(true);
+            f->decisions.finish(true,1,-1,f->runKind==3?"Noclip end":"Complete",0,0);bankPractice(!f->noclip.blocked);
             sendButton(false);if(f->training==3){if(sharedDual()){for(unsigned i=0;i<2;++i){auto b=body(i?m_player2:m_player1);f->predict.outcomeDual(i,b.x,b.y,b.mode,f->tick,true,3,-1);}}else f->predict.outcome(trial.x,trial.y,trial.mode,f->tick,true,3,-1);}finishEpisode(true,trial.x);recordTrial(trial);
-            f->armed=false;f->message=f->runKind?"SEGMENT COMPLETE":"COMPLETE";persist();refreshHud();
+            f->armed=false;f->message=f->runKind==3?"NOCLIP END":f->runKind?"SEGMENT COMPLETE":"COMPLETE";persist();refreshHud();
         }
-        if(f->teaching){commitTeaching(true);f->teaching=false;}
+        if(f->teaching){commitTeaching(!f->noclip.blocked);f->teaching=false;}
         PlayLayer::levelComplete();
     }
 
@@ -851,7 +894,7 @@ class HistoryPopup : public geode::Popup {
         if(data.empty()){detail1->setString("No recorded attempts yet.");detail2->setString("Train to record deaths and wins.");detail3->setString("Earlier versions did not log individual deaths.");if(detail4)detail4->setString("");return;}
         auto const& t=data[selected];
         auto id=t.objectId<0?std::string("-"):std::to_string(t.objectId);
-        if(t.runKind)detail1->setString(fmt::format("#{} | {} {:.1f} -> {:.1f}% | {}",t.attempt,t.runKind==1?"Practice":"StartPos",t.startPercent,t.percent,dash::outcomeName(t.outcome)).c_str());
+        if(t.runKind)detail1->setString(fmt::format("#{} | {} {:.1f} -> {:.1f}% | {}",t.attempt,t.runKind==3?"Noclip":t.runKind==1?"Practice":"StartPos",t.startPercent,t.percent,dash::outcomeName(t.outcome)).c_str());
         else detail1->setString(fmt::format("#{} | {:.2f}% | {} | Object {}",t.attempt,t.percent,dash::outcomeName(t.outcome),id).c_str());
         auto c=color(t.outcome);detail1->setColor({static_cast<GLubyte>(c.r*255),static_cast<GLubyte>(c.g*255),static_cast<GLubyte>(c.b*255)});
         detail2->setString(fmt::format("{} | {} | {} | {} inputs | {:.2f}s",t.dual?fmt::format("P{} {}",t.player,dash::modeName(t.mode)):std::string(dash::modeName(t.mode)),t.held?"HOLD":"RELEASE",t.grounded?"Ground":"Air",t.inputs,t.seconds).c_str());
@@ -1046,7 +1089,7 @@ public:
 class SessionsPopup : public geode::Popup {
     std::array<CCLabelBMFont*,dash::sessionCount> names{},neuroStats{},timingStats{},localStats{},predictStats{};
     CCLabelBMFont* status=nullptr;
-    CCLabelBMFont *clearModeText=nullptr,*clearSlotText=nullptr;
+    CCLabelBMFont *clearModeText=nullptr,*clearSlotText=nullptr,*clearAllText=nullptr;
     int confirm=-2;
     unsigned confirmSlot=0;
     std::function<void()> changed;
@@ -1074,24 +1117,26 @@ class SessionsPopup : public geode::Popup {
     void cancelClear(){
         confirm=-2;confirmSlot=0;
         if(clearModeText)clearModeText->setString("Clear mode");
-        if(clearSlotText)clearSlotText->setString("Clear slot");
+        if(clearSlotText)clearSlotText->setString("Clear level");
+        if(clearAllText)clearAllText->setString("Clear all");
     }
-    void requestClear(bool all){
+    void requestClear(bool all,bool global=false){
         auto l=layer();if(!l||!l->canTrain())return;
-        int mode=all?-1:static_cast<int>(l->trainingMode());
-        if(confirm!=mode||confirmSlot!=l->currentSlot()){
-            cancelClear();confirm=mode;confirmSlot=l->currentSlot();
-            (all?clearSlotText:clearModeText)->setString("Confirm?");
-            status->setString(fmt::format("Clear {} in S{}? Press again to confirm.",all?"ALL modes":l->trainingLabel(),confirmSlot).c_str());
+        int mode=all?-1:static_cast<int>(l->trainingMode());int action=global?-3:mode;
+        if(confirm!=action||confirmSlot!=l->currentSlot()){
+            cancelClear();confirm=action;confirmSlot=l->currentSlot();
+            (global?clearAllText:all?clearSlotText:clearModeText)->setString("Confirm?");
+            status->setString((global?fmt::format("Clear S{} on EVERY level? Press again to confirm.",confirmSlot):fmt::format("Clear {} in S{} on this level?",all?"ALL modes":l->trainingLabel(),confirmSlot)).c_str());
             status->setColor({255,152,110});return;
         }
         cancelClear();
-        if(l->clearSelected(mode)){status->setString("Cleared (local recovery archive kept).");status->setColor({125,245,142});}
+        if(l->clearSelected(mode,global)){status->setString(global?"All levels in this slot cleared. Backup kept.":"Cleared (local recovery archive kept).");status->setColor({125,245,142});}
         else {status->setString("Clear failed. Check local save files.");status->setColor({255,132,132});}
         if(changed)changed();refresh();
     }
     void onClearMode(CCObject*){requestClear(false);}
     void onClearSlot(CCObject*){requestClear(true);}
+    void onClearAll(CCObject*){requestClear(true,true);}
     void onSelect(CCObject* sender){
         cancelClear();
         auto l=layer();if(!l||!l->canTrain())return;
@@ -1133,9 +1178,10 @@ class SessionsPopup : public geode::Popup {
             auto item=CCMenuItemSpriteExtra::create(art,this,fn);item->setPosition({x,15.f});menu->addChild(item);
             return label;
         };
-        clearModeText=clearButton("Clear mode",143.f,menu_selector(SessionsPopup::onClearMode));
-        clearSlotText=clearButton("Clear slot",257.f,menu_selector(SessionsPopup::onClearSlot));
-        status=makeLabel("Select a slot, or clear the active mode / slot.",.23f,{200.f,34.f},{.5f,.5f});
+        clearModeText=clearButton("Clear mode",86.f,menu_selector(SessionsPopup::onClearMode));
+        clearSlotText=clearButton("Clear level",200.f,menu_selector(SessionsPopup::onClearSlot));
+        clearAllText=clearButton("Clear all",314.f,menu_selector(SessionsPopup::onClearAll));
+        status=makeLabel("Clear all resets this slot across every level.",.23f,{200.f,34.f},{.5f,.5f});
         m_mainLayer->addChild(status,3);refresh();return true;
     }
 public:
@@ -1155,6 +1201,7 @@ class $modify(DashLearnerPause, PauseLayer) {
         CCLabelBMFont* visualText=nullptr;
         CCLabelBMFont* teachText=nullptr;
         CCLabelBMFont* inspectText=nullptr;
+        CCLabelBMFont* noclipText=nullptr;
         CCMenu* inspectMenu=nullptr;
         CCMenuItemSpriteExtra* teachButton=nullptr;
         bool inspecting=false;
@@ -1214,6 +1261,17 @@ class $modify(DashLearnerPause, PauseLayer) {
         auto brainArt=CCNode::create();brainArt->setContentSize({46.f,25.f});brainArt->addChild(CCLayerColor::create({30,42,54,240},46.f,25.f));
         brainArt->addChild(makeLabel("Brain",.29f,{23.f,12.5f},{.5f,.5f}));
         auto brain=CCMenuItemSpriteExtra::create(brainArt,this,menu_selector(DashLearnerPause::onBrain));brain->setPosition({99.f,0.f});brain->setID("dash-learner-decisions"_spr);f->inspectMenu->addChild(brain);
+        auto nc=roundButton("NC",f->noclipText,menu_selector(DashLearnerPause::onNoclip),false);
+        f->noclipText->setColor(layer&&layer->noclipLearning()?ccColor3B{255,210,90}:ccColor3B{240,240,240});
+        nc->setPosition({144.f,0.f});nc->setID("dash-learner-noclip"_spr);f->inspectMenu->addChild(nc);
+    }
+    void onNoclip(CCObject*){
+        auto layer=activeLayer?static_cast<DashLearnerLayer*>(activeLayer):nullptr;if(!layer||!layer->canTrain())return;
+        bool enabled=layer->toggleNoclipLearning();auto f=m_fields.self();
+        if(f->aiText)f->aiText->setColor({240,240,240});if(f->teachText)f->teachText->setColor({240,240,240});
+        if(f->modeText)f->modeText->setString(layer->modeButton());
+        if(f->noclipText)f->noclipText->setColor(enabled?ccColor3B{255,210,90}:ccColor3B{240,240,240});
+        FLAlertLayer::create("Noclip learning",enabled?"Learning-only mode ON. Enable your own noclip separately. Unsafe sections are excluded and no full wins are recorded.":"Learning-only mode OFF. Normal scoring resumes on the next attempt.","OK")->show();
     }
     void onBrain(CCObject*){
         auto layer=activeLayer?static_cast<DashLearnerLayer*>(activeLayer):nullptr;

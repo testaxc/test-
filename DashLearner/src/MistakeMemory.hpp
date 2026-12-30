@@ -78,7 +78,7 @@ public:
     }
     float generalPenalty(Sense const& s,bool down)const{
         auto k=LocalLearner::generalKey(s);
-        return .45f*lookup(shared,k,down)+.30f*lookup(imported,k,down);
+        return .45f*lookup(shared,k,down)+.55f*lookup(imported,k,down);
     }
     float margin(float x,float y,Mode mode)const{
         if(zones.empty())return 0;

@@ -3,7 +3,7 @@
   "gd": {"win": "2.2081"},
   "id": "ccoil.dashlearner",
   "name": "Dash Learner",
-  "version": "v0.6.11",
+  "version": "v0.6.12",
   "developer": "C_Coil",
-  "description": "Practice and StartPos learning, pause continuity, and improved cube orb prediction."
+  "description": "Global slot reset, stronger cross-level transfer, and guarded noclip section learning."
 }
