@@ -7,7 +7,7 @@ namespace dash {
 class MistakeMemory {
     struct Evidence {float failures[2]{},passes[2]{},target[2]{};};
     struct Zone {float x=0,y=0;unsigned mode=0,cause=0;int object=-1;unsigned deaths=0,misses=0;};
-    struct Sample {std::uint64_t key,context;float x,y,v;Tick tick;Mode mode;bool held,ground,flipped,edge;int safe;};
+    struct Sample {std::uint64_t key,context;float x,y,v;Tick tick;Mode mode;bool held,ground,flipped,edge,orb;int safe;};
     std::unordered_map<std::uint64_t,Evidence> local,shared,imported;
     std::unordered_map<std::uint64_t,Zone> zones;
     std::deque<Sample> trace;
@@ -93,10 +93,10 @@ public:
     }
     void observe(Sense const& s,float x,float y,float v,bool ground,bool flipped,bool down,Tick tick,int safe){
         if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(v))return;
-        bool edge=trace.empty()||trace.back().held!=down||trace.back().mode!=s.mode||trace.back().ground!=ground||trace.back().flipped!=flipped;
+        bool edge=trace.empty()||trace.back().held!=down||trace.back().mode!=s.mode||trace.back().ground!=ground||trace.back().flipped!=flipped||trace.back().orb!=(s.canActivate&&isOrb(s.interactive));
         if(!trace.empty()&&!edge&&tick-trace.back().tick<4)return;
         confirm(x);
-        trace.push_back({key(x,y,v,s.mode,ground,flipped),LocalLearner::generalKey(s),x,y,v,tick,s.mode,down,ground,flipped,edge,safe});
+        trace.push_back({key(x,y,v,s.mode,ground,flipped),LocalLearner::generalKey(s),x,y,v,tick,s.mode,down,ground,flipped,edge,s.canActivate&&isOrb(s.interactive),safe});
     }
     void finish(float x,float y,Mode mode,Tick tick,bool won,unsigned cause=2,int object=-1){
         confirm(x,won);
@@ -109,6 +109,23 @@ public:
             // Only count a false-safe claim close to the crash; not an obsolete prediction.
             if(last.mode==mode&&tick>=last.tick&&tick-last.tick<=16&&last.safe>(tick-last.tick)/2+5){
                 z.misses=std::min(1000000u,z.misses+1);++corrections;
+            }
+        }
+        // Airborne orb decisions are actionable, unlike ordinary midair cube
+        // clicks. Attribute the crash to the latest orb opportunity before
+        // blaming a much earlier normal jump.
+        if(mode==Mode::Cube){
+            Sample const* orb=nullptr;
+            for(auto i=trace.rbegin();i!=trace.rend();++i){
+                auto const& s=*i;
+                if(s.mode!=mode||x-s.x>180.f||tick<s.tick||tick-s.tick>320)break;
+                if(s.orb){if(!orb||s.held)orb=&s;if(s.held)break;}
+                else if(orb||s.ground)break;
+            }
+            if(orb){
+                fail(local,orb->key,orb->held,x,3.5f);
+                fail(shared,orb->context,orb->held,0,1.f);
+                trace.clear();return;
             }
         }
         // If the cube died in flight, blame the actual takeoff rather than

@@ -10,6 +10,59 @@ inline char const* modeName(Mode m){
     constexpr char const* names[]={"Cube","Ship","Ball","UFO","Wave","Robot","Spider","Swing"};
     return names[static_cast<std::size_t>(m)];
 }
+// Gameplay interactions are neither collisions nor landing surfaces.
+enum class Interactive:unsigned {None,YellowOrb,PinkOrb,RedOrb,BlackOrb,BlueOrb,GreenOrb,DashOrb,ReverseDashOrb,TriggerOrb,SpiderOrb,TeleportOrb,YellowPad,PinkPad,RedPad,BluePad,SpiderPad,Portal};
+inline Interactive interactionFor(int id){
+    using I=Interactive;
+    switch(id){
+    case 36:return I::YellowOrb;case 141:return I::PinkOrb;case 1333:return I::RedOrb;
+    case 1330:return I::BlackOrb;case 84:return I::BlueOrb;case 1022:return I::GreenOrb;
+    case 1704:return I::DashOrb;case 1751:return I::ReverseDashOrb;case 1594:return I::TriggerOrb;
+    case 3004:return I::SpiderOrb;case 3027:return I::TeleportOrb;
+    case 35:return I::YellowPad;case 140:return I::PinkPad;case 1332:return I::RedPad;
+    case 67:return I::BluePad;case 3005:return I::SpiderPad;
+    case 10:case 11:case 12:case 13:case 45:case 46:case 47:case 99:case 101:case 111:
+    case 200:case 201:case 202:case 203:case 286:case 287:case 660:case 745:case 747:case 749:
+    case 1331:case 1334:case 1933:return I::Portal;
+    default:return I::None;
+    }
+}
+inline char const* interactionName(Interactive a,int id=0){
+    using I=Interactive;
+    switch(a){
+    case I::YellowOrb:return "Yellow orb";case I::PinkOrb:return "Pink orb";
+    case I::RedOrb:return "Red orb";case I::BlackOrb:return "Black orb";
+    case I::BlueOrb:return "Gravity orb";case I::GreenOrb:return "Green orb";
+    case I::DashOrb:return "Dash orb";case I::ReverseDashOrb:return "Reverse dash orb";
+    case I::TriggerOrb:return "Trigger orb";case I::SpiderOrb:return "Spider orb";
+    case I::TeleportOrb:return "Teleport orb";case I::YellowPad:return "Yellow pad";
+    case I::PinkPad:return "Pink pad";case I::RedPad:return "Red pad";
+    case I::BluePad:return "Gravity pad";case I::SpiderPad:return "Spider pad";
+    case I::Portal:
+        switch(id){
+        case 12:return "Cube portal";case 13:return "Ship portal";case 47:return "Ball portal";
+        case 111:return "UFO portal";case 660:return "Wave portal";case 745:return "Robot portal";
+        case 1331:return "Spider portal";case 1933:return "Swing portal";
+        case 10:case 11:return "Gravity portal";case 99:case 101:return "Size portal";
+        case 200:case 201:case 202:case 203:case 1334:return "Speed portal";
+        case 45:case 46:return "Mirror portal";case 286:case 287:return "Dual portal";
+        case 747:case 749:return "Teleport portal";default:return "Portal";
+        }
+    default:return "";
+    }
+}
+inline bool isPad(Interactive a){return a>=Interactive::YellowPad&&a<=Interactive::SpiderPad;}
+inline bool isOrb(Interactive a){return a>=Interactive::YellowOrb&&a<=Interactive::TeleportOrb;}
+inline float cubeImpulse(Interactive a,float jump){
+    // Initial estimates in world units / 240 Hz, not native constants.
+    using I=Interactive;
+    switch(a){
+    case I::YellowOrb:return jump;case I::PinkOrb:return jump*.72f;
+    case I::RedOrb:return jump*1.32f;case I::BlackOrb:return -jump*1.7f;
+    case I::YellowPad:return jump*1.44f;case I::PinkPad:return jump*.82f;
+    case I::RedPad:return jump*1.75f;default:return 0.f;
+    }
+}
 struct ShapePoint {float x=0,y=0;};
 struct Rect {
     float left,right,bottom,top;
@@ -19,6 +72,12 @@ struct Rect {
     float radius=0,cx=0,cy=0;
     std::array<ShapePoint,4> points{};
     unsigned corners=0;
+    Interactive interactive=Interactive::None;
+    int objectId=0;
+    unsigned identity=0; // unique within one geometry index
+    bool isInteractive()const{return interactive!=Interactive::None;}
+    bool solid()const{return !hazard&&!isInteractive();}
+    bool activation(float x,float y,float half=11.f)const{return isInteractive()&&overlaps(x,y,half,half);}
     bool shaped()const{return radius>0||corners>=3;}
     void circle(float x,float y,float r){
         cx=x;cy=y;radius=r;corners=0;slope=false;
@@ -87,6 +146,9 @@ struct Sense {
     std::array<float,channels> input{};
     Mode mode=Mode::Cube;
     float hazardDistance=300.f,solidDistance=300.f;
+    float interactiveDistance=300.f;
+    Interactive interactive=Interactive::None;
+    bool canActivate=false;
 };
 // Static level geometry index. Query cost depends on nearby objects, not total level size.
 class SensorMap {
@@ -118,6 +180,12 @@ public:
         auto lo=std::lower_bound(objects.begin(),objects.end(),x-maxWidth-15.f,[](auto r,float a){return r.left<a;});
         for(auto it=lo;it!=objects.end()&&it->left<=x+260.f;++it){
             auto r=*it;if(r.right<x-12)continue;
+            if(r.isInteractive()){
+                float dx=std::max(0.f,r.left-x),dy=std::max({0.f,r.bottom-y,y-r.top});
+                float d=std::hypot(dx,dy);
+                if(d<s.interactiveDistance){s.interactiveDistance=d;s.interactive=r.interactive;s.canActivate=r.activation(x,y);}
+                continue;
+            }
             float dist=std::max(0.f,r.left-x-10.f);
             float probe=std::clamp(x+10.f,r.left,r.right);
             float edge=std::clamp(probe+14.f,r.left,r.right);

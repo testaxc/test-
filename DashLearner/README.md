@@ -1,4 +1,4 @@
-# Dash Learner v0.6.6 — Geode source
+# Dash Learner v0.6.7 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -67,3 +67,6 @@ V3 records actual held/released decisions (including demonstrations), position, 
 
 ## v0.6.6 — failed takeoff correction
 Manual failed cube jumps no longer become positive demonstrations simply because they travel 40 units. The learner records manual failures and assigns airborne deaths to the observed takeoff instead of the preceding waits. Demonstrations cannot override a clearly unsafe predicted action or a known bad takeoff when waiting is safe. Existing session files remain compatible.
+
+## v0.6.7 — Interactives
+Orbs, pads, and portals are indexed separately from solids/hazards. The overlay identifies their activation rectangles in yellow, with purple saved demonstration samples. The normal-gravity cube beam search simulates optional yellow/pink/red/black orbs and automatic yellow/pink/red pads using provisional impulse estimates. Gravity, dash, teleport, spider and trigger interactions and portals are recognised but not simulated; the game still executes them natively. Existing save keys are unchanged outside nearby interaction contexts.

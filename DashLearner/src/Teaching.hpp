@@ -83,6 +83,19 @@ public:
         if(hold+release<.0001f||std::abs(hold-release)<.20f*(hold+release))return {};
         return hold>release;
     }
+    // Independent observations, not a stitched replay: display only confident samples.
+    std::vector<Example> nearby(float x,Mode mode,bool flipped)const{
+        std::vector<Example> samples;
+        for(int k=cell(x-55);k<=cell(x+285);++k){
+            auto it=cells.find(k);if(it==cells.end())continue;
+            for(auto const& r:it->second){
+                if(r.state.mode!=mode||r.state.flipped!=flipped||r.hold==r.release)continue;
+                auto e=r.state;e.held=r.hold>r.release;samples.push_back(e);
+                if(samples.size()>=100)return samples;
+            }
+        }
+        return samples;
+    }
     bool save(std::filesystem::path target)const{
         if(!dirty)return true;
         auto tmp=target;tmp+=".tmp";auto bak=target;bak+=".bak";

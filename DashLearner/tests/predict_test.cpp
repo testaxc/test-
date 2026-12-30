@@ -112,6 +112,31 @@ int main(){
     auto cleanShip=dash::FlightPlanner::plan(dash::Mode::Ship,0,45,0,.9f,false,true,1,{});
     auto adaptedShip=dash::FlightPlanner::plan(dash::Mode::Ship,0,45,0,.9f,false,true,1,{},.075f,.055f,0,&memory);
     assert(adaptedShip.valid&&!adaptedShip.held);
+    // Interactives are not walls; a cube may choose to activate or skip them.
+    using I=dash::Interactive;
+    assert(dash::interactionFor(36)==I::YellowOrb&&dash::interactionFor(35)==I::YellowPad);
+    assert(dash::interactionFor(13)==I::Portal&&dash::interactionFor(1)==I::None);
+    dash::Rect orb{-3,3,47,53,false};orb.interactive=I::YellowOrb;
+    dash::Rect pad{-3,3,10,20,false};pad.interactive=I::YellowPad;
+    dash::Rect portal{30,45,0,90,false};portal.interactive=I::Portal;
+    dash::SensorMap interactions;interactions.set({orb,pad,portal});
+    auto sensing=interactions.sample(0,50,-8,.9f,false,false,false,dash::Mode::Cube);
+    assert(sensing.hazardDistance==300&&sensing.solidDistance==300&&sensing.interactive==I::YellowOrb&&sensing.canActivate);
+    auto arcModel=p;arcModel.velocity=-2.f;
+    auto skip=planner.plan(0,50,false,false,arcModel,{orb,portal});
+    assert(!skip.held&&skip.safeTicks==skip.horizon);
+    auto activate=planner.plan(0,50,false,false,arcModel,{orb,{10,75,0,45,true}});
+    assert(activate.held&&activate.safeTicks>activate.rejectedTicks&&activate.path[1].y>50);
+    arcModel.velocity=0;
+    auto jumpPad=planner.plan(0,15,true,false,arcModel,{pad});
+    assert(!jumpPad.held&&jumpPad.safeTicks==jumpPad.horizon&&jumpPad.path[1].y>22);
+    // Flight modes must not collide with the portal's activation rectangle.
+    auto portalFlight=dash::FlightPlanner::plan(dash::Mode::Ship,0,45,0,.9f,false,false,1,{portal});
+    assert(portalFlight.safeTicks==portalFlight.horizon);
+    dash::MistakeMemory orbMemory;
+    orbMemory.begin();orbMemory.observe(sensing,0,50,-2,false,false,false,0,0);
+    orbMemory.finish(15,35,dash::Mode::Cube,22,false,0,8);
+    assert(orbMemory.penalty(0,50,-2,dash::Mode::Cube,false,false,false)>=3.5f);
     // Empty corners in a circle/diamond AABB must not be false collision hits.
     dash::Rect saw{0,40,0,40,true};saw.circle(20,20,20);
     assert(!saw.overlaps(2,2,1,1)&&saw.overlaps(20,20,2,2));

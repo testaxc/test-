@@ -66,6 +66,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             dash::PhysicsEstimate physics;
             dash::Mode mode=dash::Mode::Cube;
             std::vector<dash::Rect> rects;
+            std::vector<dash::Example> memories;
         } snapshot;
         bool frozenVisual=false;
         CCNode* visualNode=nullptr;
@@ -180,9 +181,19 @@ class $modify(DashLearnerLayer, PlayLayer) {
                 auto t=obj->m_objectType;
                 bool hazard=t==GameObjectType::Hazard || t==GameObjectType::AnimatedHazard;
                 bool solid=t==GameObjectType::Solid || t==GameObjectType::Slope;
-                if(!hazard && !solid)continue;
+                auto interactive=dash::interactionFor(obj->m_objectID);
+                if(!hazard&&!solid&&interactive==dash::Interactive::None)continue;
                 auto r=obj->getObjectRect();
                 dash::Rect shape{r.origin.x,r.origin.x+r.size.width,r.origin.y,r.origin.y+r.size.height,hazard};
+                shape.interactive=interactive;shape.objectId=obj->m_objectID;shape.identity=i+1;
+                if(shape.isInteractive()){
+                    shape.hazard=false;
+                    if(r.size.width<=.01f||r.size.height<=.01f){
+                        auto c=obj->getRealPosition();shape.left=c.x-12;shape.right=c.x+12;shape.bottom=c.y-12;shape.top=c.y+12;
+                    }
+                    // Orb activation outline is the native object's rect, not its decoration.
+                    objects.push_back(shape);continue;
+                }
                 if(t==GameObjectType::Slope&&r.size.width>.01f){
                     shape.slope=true;shape.floorSlope=!obj->slopeFloorTop();
                     shape.leftY=std::clamp(static_cast<float>(obj->slopeYPos(shape.left)),shape.bottom,shape.top);
@@ -503,6 +514,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(!f->sensors.size())indexSensors();
         snap.rects=f->sensors.nearby(snap.pos.x,70,440);
         snap.mode=playerMode();
+        snap.memories=v.teacher.nearby(snap.pos.x,snap.mode,m_player1->m_isUpsideDown);
         if(!snap.planning||!snap.prediction.valid){
             snap.prediction=dash::ModeTrajectory::preview(snap.mode,snap.pos.x,snap.pos.y,
                 static_cast<float>(m_player1->m_yVelocity),m_player1->m_playerSpeed,
@@ -548,7 +560,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             auto n=f->visualLines[used++];n->setPosition(a);n->setScaleX(len);n->setScaleY(w);
             n->setRotation(-std::atan2(dy,dx)*57.2957795f);n->setColor(c);n->setVisible(true);
         };
-        ccColor3B red{255,78,78},blue{77,164,255},green{58,255,125};
+        ccColor3B red{255,78,78},blue{77,164,255},green{58,255,125},yellow{255,215,55},purple{189,115,255};
         unsigned labels=0,rectCount=0;std::vector<CCPoint> usedLabels;
         for(auto const& r:v.rects){
             if(rectCount>=30)break;
@@ -556,7 +568,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             auto a=project(r.left,r.bottom),b=project(r.right,r.top);
             if(std::max(a.x,b.x)<-8||std::min(a.x,b.x)>screen.width+8||std::max(a.y,b.y)<-8||std::min(a.y,b.y)>screen.height+8)continue;
             ++rectCount;
-            auto color=r.hazard?red:blue;
+            auto color=r.isInteractive()?yellow:r.hazard?red:blue;
             if(r.radius>0){
                 constexpr int steps=24;for(int i=0;i<steps;++i){
                     float a=6.2831853f*i/steps,b=6.2831853f*(i+1)/steps;
@@ -580,7 +592,8 @@ class $modify(DashLearnerLayer, PlayLayer) {
                 if(!overlap){
                     usedLabels.push_back(q);auto label=f->visualLabels[labels++];label->setVisible(true);label->setPosition(q);
                     label->setColor(color);
-                    label->setString((r.right<pos.x?fmt::format("{} clear",r.radius>0?"Circle":r.hazard?"Hazard":r.slope?"Slope":"Solid"):fmt::format("{} {:.0f}u",r.radius>0?"Circle":r.hazard?"Hazard":r.slope?"Slope":"Solid",std::max(0.f,r.left-pos.x))).c_str());
+                    auto name=r.isInteractive()?dash::interactionName(r.interactive,r.objectId):r.hazard?(r.radius>0?"Circle hazard":"Hazard"):r.slope?"Slope":"Solid";
+                    label->setString((r.isInteractive()&&r.activation(pos.x,pos.y)?fmt::format("{} IN RANGE",name):r.right<pos.x?fmt::format("{} clear",name):fmt::format("{} {:.0f}u",name,std::max(0.f,r.left-pos.x))).c_str());
                 }
             }
         }
@@ -596,6 +609,9 @@ class $modify(DashLearnerLayer, PlayLayer) {
             path(v.prediction.rejected,v.prediction.rejectedTicks>=v.prediction.horizon?ccColor3B{95,153,220}:red);
             path(v.prediction.path,v.prediction.safeTicks>=v.prediction.horizon?green:red);
         }
+        // Purple ticks are actual saved demonstration samples, never invented
+        // connections between different runs. Longer ticks mean held input.
+        for(auto const& e:v.memories){float h=e.held?3.f:1.4f;line(e.x,e.y-h,e.x,e.y+h,purple,1.3f);}
         // Never wipe geometry in bulk: only hide surplus primitives after writing.
         for(std::size_t i=used;i<f->visualLines.size();++i)f->visualLines[i]->setVisible(false);
         for(std::size_t i=labels;i<f->visualLabels.size();++i)f->visualLabels[i]->setVisible(false);

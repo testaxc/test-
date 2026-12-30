@@ -54,6 +54,8 @@ public:
         k=k*2+(a[10]>.5f);k=k*2+(a[12]>.5f);k=k*2+(a[11]>.5f);
         k=k*3+(a[8]<-.12f?0:a[8]>.12f?2:1);
         k=k*2+(a[1]>.65f||a[4]>.65f);
+        if(s.interactive!=Interactive::None&&s.interactiveDistance<75)
+            k|=(std::uint64_t(static_cast<unsigned>(s.interactive)*8+distanceBin(s.interactiveDistance)+1)<<48);
         return k;
     }
     // No world coordinate, elapsed time or level identity in the transfer key.
@@ -65,6 +67,8 @@ public:
         for(int i:{1,2,4,5,6,7,9,13,14})bin(a[i]);
         k=k*3+(a[8]<-.12f?0:a[8]>.12f?2:1);
         for(int i:{10,11,12})k=k*2+(a[i]>.5f);
+        if(s.interactive!=Interactive::None&&s.interactiveDistance<75)
+            k|=(std::uint64_t(static_cast<unsigned>(s.interactive)*8+distanceBin(s.interactiveDistance)+1)<<48);
         return k;
     }
     std::size_t importedCount()const{return imported.size();}
