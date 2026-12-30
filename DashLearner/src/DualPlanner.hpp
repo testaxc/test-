@@ -17,6 +17,7 @@ class DualPlanner {
     struct State {
         std::array<Body,2> b;
         bool held;
+        int age=0;
         int alive=0;
         float cost=0;
         std::array<std::array<PPoint,horizon/stride+1>,2> paths{};
@@ -87,12 +88,13 @@ class DualPlanner {
             std::vector<State> next;next.reserve(beam.size()*2);
             for(auto const& old:beam)for(bool down:{false,true}){
                 if(i==0&&down!=first)continue;
-                auto s=old;bool press=down&&!s.held;s.cost+=down!=s.held?.22f:0.f;s.held=down;
+                auto s=old;bool press=down&&!s.held;bool wave=s.b[0].mode==Mode::Wave||s.b[1].mode==Mode::Wave;
+                if(down!=s.held){s.cost+=wave?1.1f+.24f*std::max(0,8-s.age):.22f;s.age=0;}s.held=down;
                 if(memory)for(unsigned p=0;p<2;++p){auto const& b=s.b[p];s.cost+=(*memory)[p].penalty(b.x,b.y,b.v,b.mode,b.ground,b.g<0,down)*1.8f;}
                 bool safe=true;
                 for(int t=0;t<stride;++t){
                     bool a=step(s.b[0],down,press&&t==0,rs,s.cost),b=step(s.b[1],down,press&&t==0,rs,s.cost);
-                    if(!a||!b){safe=false;break;}++s.alive;
+                    if(!a||!b){safe=false;break;}++s.alive;++s.age;
                 }
                 for(unsigned p=0;p<2;++p)s.paths[p][s.count]={s.b[p].x,s.b[p].y};++s.count;
                 if(better(s,best))best=s;

@@ -3,7 +3,7 @@
   "gd": {"win": "2.2081"},
   "id": "ccoil.dashlearner",
   "name": "Dash Learner",
-  "version": "v0.6.8",
+  "version": "v0.6.9",
   "developer": "C_Coil",
-  "description": "Shared-input dual planning, joint teaching memory, and dual trajectories for local classic levels."
+  "description": "Balanced wave control, adaptive trajectory planning and shared-input duals for local classic levels."
 }

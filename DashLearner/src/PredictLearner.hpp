@@ -77,6 +77,7 @@ struct Prediction{
 };
 }
 #include "DualPlanner.hpp"
+#include "WavePlanner.hpp"
 namespace dash {
 class CubePlanner{
     static constexpr int stride=2,horizon=180,beamWidth=16,segments=horizon/stride;
@@ -343,6 +344,7 @@ public:
 // local sensor learner as a fallback, with its own independent saved values.
 class PredictLearner : public LocalLearner {
     CubePlanner planner;
+    WaveMotion waveMotion;
     Tick planTick=-1;
     bool inCube=false;
     float shipRise=.075f,shipFall=.055f,shipLastV=0;
@@ -370,7 +372,7 @@ public:
     std::vector<Rect> visible;
     explicit PredictLearner(std::uint32_t seed=std::random_device{}()):LocalLearner(seed){}
     void setDual(bool value){
-        if(value==dualActive)return;dualActive=value;resetAction();inCube=false;planning=false;planTick=-1;shipTick=-1;physics.reset();prediction={};secondaryPrediction={};pendingInteraction=0;mistakes.begin();for(auto& m:dualMistakes)m.begin();
+        if(value==dualActive)return;dualActive=value;waveMotion.reset();resetAction();inCube=false;planning=false;planTick=-1;shipTick=-1;physics.reset();prediction={};secondaryPrediction={};pendingInteraction=0;mistakes.begin();for(auto& m:dualMistakes)m.begin();
     }
     bool driveDual(SensorMap const& map,std::array<DualBody,2> const& b,bool button,Tick tick,float percent){
         setDual(true);noteBest(percent,tick);positive=percent+burstBonus;planning=true;current=b[0].mode;
@@ -383,7 +385,7 @@ public:
     void selectDual(bool down){for(auto p:{&prediction,&secondaryPrediction})if(p->valid&&p->held!=down){std::swap(p->path,p->rejected);std::swap(p->safeTicks,p->rejectedTicks);p->held=down;}held=down;}
     void observeDual(unsigned i,Sense const& s,DualBody const& b,bool down,Tick tick){dualMistakes[i].observe(s,b.x,b.y,b.nativeV*.25f,b.ground,b.flipped,down,tick,prediction.valid?std::max(0,prediction.safeTicks-static_cast<int>(std::max<Tick>(0,tick-planTick)/2)):0);}
     void outcomeDual(unsigned i,float x,float y,Mode mode,Tick tick,bool won,unsigned cause,int object){dualMistakes[i].finish(x,y,mode,tick,won,cause,object);}
-    void begin(bool partial=false){setDual(false);for(auto& m:dualMistakes)m.begin();LocalLearner::begin(partial);mistakes.begin();physics.reset();prediction={};planTick=-1;shipTick=-1;inCube=false;planned=0;planning=false;familyX=-100000.f;visible.clear();activated.clear();pendingInteraction=0;pendingTick=-1;}
+    void begin(bool partial=false){setDual(false);waveMotion.reset();for(auto& m:dualMistakes)m.begin();LocalLearner::begin(partial);mistakes.begin();physics.reset();prediction={};planTick=-1;shipTick=-1;inCube=false;planned=0;planning=false;familyX=-100000.f;visible.clear();activated.clear();pendingInteraction=0;pendingTick=-1;}
     bool drive(SensorMap const& map,Sense const& s,float x,float y,bool ground,bool flipped,bool button,Tick tick,float percent,float nativeVelocity,float nativeSpeed,float vehicleSize=1.f){
         setDual(false);
         bool cube=s.mode==Mode::Cube&&!flipped;
@@ -392,7 +394,8 @@ public:
             inCube=false;planning=false;visible=map.nearby(x,35,300);
             if(s.mode==Mode::Wave||s.mode==Mode::Ship){
                 noteBest(percent,tick);positive=percent+burstBonus;
-                if(current!=s.mode){resetAction();current=s.mode;planTick=-1;shipTick=-1;}
+                if(current!=s.mode){resetAction();current=s.mode;planTick=-1;shipTick=-1;waveMotion.reset();}
+                if(s.mode==Mode::Wave)waveMotion.observe(x,y,nativeSpeed,vehicleSize,flipped,button,tick);
                 if(s.mode==Mode::Ship){
                     float vv=nativeVelocity*.25f;
                     if(shipTick>=0&&tick>shipTick&&tick-shipTick<=8&&button==shipLastHeld){
@@ -401,11 +404,12 @@ public:
                     }
                     if(tick>shipTick){shipTick=tick;shipLastV=vv;shipLastHeld=button;}
                 }
-                if(planTick<0||tick-planTick>=8||!prediction.valid){
+                if(planTick<0||tick-planTick>=(s.mode==Mode::Wave?2:8)||!prediction.valid){
                     planTick=tick;
                     float bias=transferValue(s,LocalAction::HoldShort)-transferValue(s,LocalAction::Wait)
                         +mistakes.generalPenalty(s,false)-mistakes.generalPenalty(s,true);
-                    prediction=FlightPlanner::plan(s.mode,x,y,nativeVelocity,nativeSpeed,flipped,button,vehicleSize,visible,shipRise,shipFall,bias,&mistakes);
+                    if(s.mode==Mode::Wave)prediction=WavePlanner::plan(x,y,waveMotion.speed,waveMotion.ratio,flipped,button,vehicleSize,waveMotion.age(tick),visible,&mistakes,bias);
+                    else prediction=FlightPlanner::plan(s.mode,x,y,nativeVelocity,nativeSpeed,flipped,button,vehicleSize,visible,shipRise,shipFall,bias,&mistakes);
                 }
                 held=prediction.held;return held;
             }
@@ -483,6 +487,8 @@ public:
             mistakes.penalty(x,y,nativeV*.25f,s.mode,ground,flipped,true)>=2.f&&
             (!prediction.valid||prediction.safeTicks>=12)){++mistakes.avoided;return true;}
         if(proposed!=planned&&prediction.valid&&prediction.safeTicks>=12&&prediction.rejectedTicks<12)return true;
+        // A short noisy teaching reversal cannot override a similarly safe wave plan.
+        if(s.mode==Mode::Wave&&proposed!=planned&&prediction.valid&&prediction.safeTicks>=prediction.rejectedTicks&&waveMotion.age(waveMotion.tick)<6&&proposed!=waveMotion.held&&planned==waveMotion.held)return true;
         return avoid(s,x,y,nativeV,ground,flipped,proposed,planned);
     }
     void outcome(float x,float y,Mode mode,Tick tick,bool won,unsigned cause,int object){
@@ -499,7 +505,7 @@ public:
         positive=std::max(0.f,score.percent)+burstBonus+(won?(segmentRun?5.f:15.f):0.f);
         return improved;
     }
-    void abort(){setDual(false);LocalLearner::abort();mistakes.begin();physics.reset();prediction={};planning=false;}
+    void abort(){setDual(false);waveMotion.reset();LocalLearner::abort();mistakes.begin();physics.reset();prediction={};planning=false;}
     bool save(std::filesystem::path const& path)const{
         if(!LocalLearner::save(path)||!mistakes.save(path))return false;
         for(unsigned i=0;i<2;++i){auto p=path;p+=i?".dual2":".dual1";if(!dualMistakes[i].save(p))return false;}

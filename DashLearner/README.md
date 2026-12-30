@@ -1,4 +1,4 @@
-# Dash Learner v0.6.8 — Geode source
+# Dash Learner v0.6.9 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -79,3 +79,11 @@ Orbs, pads, and portals are indexed separately from solids/hazards. The overlay 
 - Dual death history records the affected avatar, with separate mistake files for each. Session clearing also clears those files.
 - Visuals display both paths and joint estimated survival. The dual model is approximate, especially portals, interactives and gravity transitions within the predicted horizon: it replans using actual game state rather than claiming exact physics.
 - Standalone regression tests include mirrored dual balls and joint demonstration persistence. In-game Windows verification is still required.
+
+## v0.6.9 — Balanced wave control
+
+- Dedicated V3 wave planning favors deliberate diagonals, corridor clearance and longer holds while keeping survival ahead of click cost. Tight passages use finer search steps, including immediate reversals.
+- Uses observed horizontal motion and stable wave slopes to calibrate speed and mini-wave/gravity changes. Replans frequently instead of blindly replaying click timing.
+- Wave demonstrations still inform decisions; very short noisy reversals are discouraged if a safer plan exists. Dual-wave branches also penalize extra changes.
+- No increased reward for wave sections, no CPS cap, no save format changes.
+- Synthetic tests cover a wide corridor, urgent reversal, mini/inverted motion, and speed calibration. Windows in-game verification is still required.
