@@ -1,4 +1,4 @@
-# Dash Learner v0.6.9 — Geode source
+# Dash Learner v0.6.10 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -87,3 +87,10 @@ Orbs, pads, and portals are indexed separately from solids/hazards. The overlay 
 - Wave demonstrations still inform decisions; very short noisy reversals are discouraged if a safer plan exists. Dual-wave branches also penalize extra changes.
 - No increased reward for wave sections, no CPS cap, no save format changes.
 - Synthetic tests cover a wide corridor, urgent reversal, mini/inverted motion, and speed calibration. Windows in-game verification is still required.
+
+
+## v0.6.10 — Decision Inspector
+- Pause and select **Brain** to inspect recent V3 decisions and the last fatal sequence. Use arrows to navigate, Latest to jump to the end, and Recent / Last death to switch traces.
+- The chart compares the cached selected and alternative planner routes with actual subsequent motion (which may include replanning). Purple identifies the second avatar.
+- Shows estimated survival ticks, planner action versus executed action, demo match/rejection, memory risk, actual position and native velocity, and the death outcome and new memory entries or false-safe corrections.
+- Live ON toggles a lightweight gameplay status line. Capture is bounded and in-memory only; no changes to training saves, physics or rewards. No probability or simulated emotional state is reported.
