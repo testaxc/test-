@@ -3,7 +3,7 @@
 #include <iostream>
 int main(){
     using namespace dash;
-    HybroLearner h; h.begin();
+    HybroLearner h{}; h=HybroLearner{}; h.begin();
     h.neural.candidate.bias[0]=3;
     Sense s; s.mode=Mode::Cube;s.input[0]=1;s.input[10]=1;
     Prediction p;p.valid=true;p.held=false;p.safeTicks=60;p.rejectedTicks=60;

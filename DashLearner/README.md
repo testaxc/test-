@@ -1,4 +1,4 @@
-# Dash Learner v0.6.14 — Geode source
+# Dash Learner v0.6.15 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -124,3 +124,6 @@ Dark, bordered controls with clipped diagonal stripes, fixed-size press behavior
 - Neuro has stronger plateau exploration, shorter tap commitment, a small hold/release deadband, a reachable-orb sensor prior, and progress-based selection (no reward for remaining longer at the same percentage). The old genome storage format remains valid.
 - Walking modes distinguish supported landings from side/underside collisions. Cube predictions scale body geometry for mini mode, no longer infer an infinite floor from a platform, keep solid collision margins separate from hazards, and follow supported rising or descending inclines. Slope indexing samples the native slope inside its bounds and falls back to native floor/wall orientation rather than a full rectangle. Green shows the gravity-facing supported edge, blue the solid outline, red hazards. Wave/ship keep conservative collision checks rather than pretending all surfaces are walkable.
 - Approximate physics and static geometry are still not exact GD collision simulation. Actual in-game Windows integration, collision alignment, and whether Hybro outperforms V3 must be tested.
+
+## v0.6.15 — Windows constructor hotfix
+Explicit Hybro construction fixes MSVC C2512 when resetting a training save. No save format or learner behaviour changes.

@@ -11,6 +11,11 @@ public:
     bool choseNeural=false;
     float neuralOutput=0;
     Mode lastOverrideMode=Mode::Cube;
+    // A non-aggregate constructor explicitly initializes the base and member.
+    // MSVC rejects HybroLearner{} when its explicit constructors would
+    // otherwise be selected by implicit aggregate initialization.
+    explicit HybroLearner(std::uint32_t seed=std::random_device{}())
+        : PredictLearner(seed), neural(seed ^ 0x9e3779b9u) {}
     void begin(bool partial=false){
         PredictLearner::begin(partial);overrides=0;choseNeural=false;neuralOutput=0;
         if(!partial)neural.begin();else neural.abort();

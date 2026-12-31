@@ -3,7 +3,7 @@
   "gd": {"win": "2.2081"},
   "id": "ccoil.dashlearner",
   "name": "Dash Learner",
-  "version": "v0.6.14",
+  "version": "v0.6.15",
   "developer": "C_Coil",
   "description": "Hybro hybrid learner, improved Neuro, and solid/slope collision refinements."
 }
