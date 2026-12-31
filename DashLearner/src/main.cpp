@@ -248,10 +248,12 @@ class $modify(DashLearnerLayer, PlayLayer) {
                 shape.interactive=interactive;shape.objectId=obj->m_objectID;shape.identity=i+1;
                 if(shape.isInteractive()){
                     shape.hazard=false;
+                    shape.nativeInactive=obj->m_isNoTouch;shape.inactive=shape.nativeInactive;
                     if(r.size.width<=.01f||r.size.height<=.01f){
                         auto c=obj->getRealPosition();shape.left=c.x-12;shape.right=c.x+12;shape.bottom=c.y-12;shape.top=c.y+12;
                     }
                     // Orb activation outline is the native object's rect, not its decoration.
+                    if(m_fields->training>=3&&m_fields->planner().world.fake(shape))shape.inactive=true;
                     objects.push_back(shape);continue;
                 }
                 if(t==GameObjectType::Slope&&r.size.width>.01f){
@@ -352,12 +354,13 @@ class $modify(DashLearnerLayer, PlayLayer) {
         }
         if(!m_player1){f->held=false;return;}
         if(m_player1->m_isDead||(second&&second->m_isDead))down=false;
-        if(f->held!=down||m_player1->buttonDown(PlayerButton::Jump)!=down){
+        auto edgeMode=[](dash::Mode m){return m==dash::Mode::Ball||m==dash::Mode::Ufo||m==dash::Mode::Spider||m==dash::Mode::Swing;};
+        if(f->held!=down||(!down&&m_player1->buttonDown(PlayerButton::Jump))||(down&&!edgeMode(playerMode(m_player1))&&!m_player1->buttonDown(PlayerButton::Jump))){
             if(down){m_player1->pushButton(PlayerButton::Jump);++f->pulses;}
             else m_player1->releaseButton(PlayerButton::Jump);
             f->held=down;
         }
-        if(second&&(f->dualHeld!=down||second->buttonDown(PlayerButton::Jump)!=down)){
+        if(second&&(f->dualHeld!=down||(!down&&second->buttonDown(PlayerButton::Jump))||(down&&!edgeMode(playerMode(second))&&!second->buttonDown(PlayerButton::Jump)))){
             if(down)second->pushButton(PlayerButton::Jump);
             else second->releaseButton(PlayerButton::Jump);
             f->dualHeld=down;
@@ -434,6 +437,12 @@ class $modify(DashLearnerLayer, PlayLayer) {
             fmt::format("{} / {}",f->teaching?(f->manualHeld?"MANUAL HOLD":"MANUAL UP"):f->demonstrating?(f->held?"DEMO HOLD":"DEMO UP"):f->training>=3&&f->planner().planning?(f->training==4&&f->hybro.choseNeural?(f->held?"NET HOLD":"NET UP"):(f->held?"PLAN HOLD":"PLAN UP")):v2?dash::actionName(v.action):f->held?"HOLD":"UP",sharedDual()?fmt::format("DUAL {}/{}",dash::modeName(playerMode()),dash::modeName(playerMode(m_player2))):std::string(dash::modeName(playerMode()))),
             v2?fmt::format("+{:.1f} / -{:.1f}",v.positive,v.negative):std::string("-")
         };
+        if(f->training>=3&&!f->teaching&&f->message=="TRAINING"&&!f->runKind&&m_player1){
+            auto b=body(m_player1);auto learned=f->planner().world.motion(b.mode,b.size);
+            title=fmt::format("{} | {} | {} obs",trainingLabel(),dash::modeName(b.mode),learned.observations);
+            f->title->setString(title.c_str());fitLabel(f->title,panelWidth-16,.29f);
+        }
+        if(f->training>=3&&!f->teaching)rows[5]=fmt::format("{} | {} obj",distance,f->planner().world.objectCount());
         if(f->training==4&&!f->teaching)rows[4]=fmt::format("{} / {} net",f->pulses,f->hybro.overrides);
         if(f->runKind&&!f->teaching)rows[2]=fmt::format("{:.1f}% (+{:.1f})",f->peak,runProgress());
         if(f->teaching){rows[0]=fmt::format("{} saved",f->planner().teacher.size());rows[1]="-";rows[7]=fmt::format("{} queued",f->planner().teacher.queued());}
@@ -450,6 +459,22 @@ class $modify(DashLearnerLayer, PlayLayer) {
         return {p.x,p.y,static_cast<float>(player->m_yVelocity),player->m_playerSpeed,player->m_vehicleSize,playerMode(player),player->m_isOnGround,player->m_isUpsideDown};
     }
     dash::Sense sample(dash::DualBody const& b,bool held){return m_fields->sensors.sample(b.x,b.y,b.nativeV,b.setting,b.ground,b.flipped,held,b.mode);}
+    void observeWorld(bool down,bool manual=false){
+        auto f=m_fields.self();if(f->training<3||!m_player1||f->noclip.invalid())return;
+        auto observe=[&](PlayerObject* p,unsigned i){auto b=body(p);
+            f->planner().world.observe(f->sensors,{b.x,b.y,b.nativeV*.25f,b.setting,b.size,b.mode,b.ground,b.flipped,down,f->tick},i,manual);};
+        observe(m_player1,0);if(sharedDual())observe(m_player2,1);
+    }
+    bool meaningfulPress(dash::DualBody const& b,bool down,bool held){
+        if(!down||held)return down; // releases and existing holds are always allowed
+        if(b.mode!=dash::Mode::Ball&&b.mode!=dash::Mode::Spider)return down;
+        if(b.ground)return true;
+        // An airborne gravity-switch press is wasted unless an eligible orb is
+        // in or very near activation range. Fake/No Touch orbs are skipped.
+        for(auto const& r:m_fields->sensors.nearby(b.x,12,27))
+            if(dash::isOrb(r.interactive)&&!r.inactive&&r.overlaps(b.x+4,b.y,16,14))return true;
+        return false;
+    }
     dash::Example manualState(bool held){
         auto b=body(m_player1);dash::Example e{b.x,b.y,b.nativeV,b.mode,b.ground,b.flipped,held};
         if(sharedDual()){auto q=body(m_player2);e.dual=true;e.x2=q.x;e.y2=q.y;e.vy2=q.nativeV;e.mode2=q.mode;e.ground2=q.ground;e.flipped2=q.flipped;}
@@ -471,7 +496,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
     void beginTeachingSegment(){
         auto f=m_fields.self();
         f->deathRecorded=false;f->planner().setDual(false);f->planner().teacher.clearPending();f->planner().clearDemo();f->planner().mistakes.begin();f->manualHeld=false;f->demonstrating=false;
-        f->planner().physics.reset();f->planner().prediction={};f->planner().planning=false;
+        f->planner().physics.reset();f->planner().world.resetTrack();f->planner().prediction={};f->planner().planning=false;
         f->teachReached=m_player1?m_player1->getPositionX():0.f;
         f->origin=static_cast<dash::Tick>(m_gameState.m_currentProgress);f->clock.reset(f->origin);f->commandCovered=false;f->uncovered=0;
         f->startTime=static_cast<double>(m_attemptTime);f->runKind=runKind();f->startPercent=f->runKind?std::clamp(static_cast<float>(getCurrentPercent()),0.f,100.f):0.f;f->peak=f->startPercent;
@@ -547,7 +572,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         if(f->teaching){commitTeaching();f->manualHeld=manual;}
         else bankPractice(false);
         f->planner().practice.clearPending();f->planner().clearDemo();
-        f->planner().mistakes.begin();for(auto& m:f->planner().dualMistakes)m.begin();
+        f->planner().world.resetTrack();f->planner().mistakes.begin();for(auto& m:f->planner().dualMistakes)m.begin();
         f->planner().resetAction();
     }
     bool checkNoclip(){
@@ -606,7 +631,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             if(!eligible()){stopTeaching();return;}
             if(!m_player1||m_player1->m_isDead||(sharedDual()&&m_player2->m_isDead))return;
             f->clock.advance(static_cast<dash::Tick>(m_gameState.m_currentProgress),dt,half);if(!checkNoclip())return;f->planner().setDual(sharedDual());auto e=manualState(f->manualHeld);f->teachReached=std::max(f->teachReached,e.x);
-            f->tick=f->clock.now();
+            f->tick=f->clock.now();observeWorld(f->manualHeld,true);
             f->elapsed=std::max(0.,static_cast<double>(m_attemptTime)-f->startTime);f->peak=std::max(f->peak,static_cast<float>(getCurrentPercent()));
             f->planner().teacher.observe(e);
             f->sense=f->sensors.sample(e.x,e.y,e.vy,m_player1->m_playerSpeed,e.ground,e.flipped,e.held,e.mode);
@@ -631,6 +656,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
         f->elapsed=std::max(0.,static_cast<double>(m_attemptTime)-f->startTime);
         f->peak=std::max(f->peak,static_cast<float>(getCurrentPercent()));
         bool safeLearning=f->training<3||checkNoclip();
+        if(safeLearning)observeWorld(f->held);else if(f->training>=3)f->planner().world.resetTrack();
         if(safeLearning)f->safeProgress+=std::max(0.f,f->peak-f->lastProgress);f->lastProgress=f->peak;
         if(f->training>=3&&sharedDual()){
             std::array<dash::DualBody,2> b{body(m_player1),body(m_player2)};
@@ -655,6 +681,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             }
             f->demonstrating=advised.has_value();
             if(advised){decision=*advised;f->planner().selectDual(decision);}
+            if(decision&&!f->held&&!meaningfulPress(b[0],true,false)&&!meaningfulPress(b[1],true,false)){decision=false;f->planner().selectDual(false);f->demonstrating=false;}
             if(f->training==4)f->hybro.accepted(neuralChosen&&!advised&&decision!=planned);
             logDecision(planned,decision,advised?1:matched?2:0,false,practice);recordPractice(decision);if(safeLearning)observeDual(decision,f->tick);else f->planner().resetAction();sendButton(decision);
         }else if(f->training>=3){
@@ -686,6 +713,11 @@ class $modify(DashLearnerLayer, PlayLayer) {
                 decision=!decision;auto& pred=f->planner().prediction;
                 if(pred.valid&&pred.held!=decision){std::swap(pred.path,pred.rejected);std::swap(pred.safeTicks,pred.rejectedTicks);pred.held=decision;}
                 f->planner().held=decision;f->demonstrating=false;
+            }
+            if(decision&&!meaningfulPress(body(m_player1),true,f->held)){
+                decision=false;auto& pred=f->planner().prediction;
+                if(pred.valid&&pred.held){std::swap(pred.path,pred.rejected);std::swap(pred.safeTicks,pred.rejectedTicks);pred.held=false;}
+                f->planner().held=false;f->demonstrating=false;
             }
             if(safeLearning&&(f->planner().planning||mode==dash::Mode::Wave||mode==dash::Mode::Ship))
                 f->planner().planDecision(f->sense,p.x,f->tick,decision);
@@ -793,7 +825,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
             auto a=project(r.left,r.bottom),b=project(r.right,r.top);
             if(std::max(a.x,b.x)<-8||std::min(a.x,b.x)>screen.width+8||std::max(a.y,b.y)<-8||std::min(a.y,b.y)>screen.height+8)continue;
             ++rectCount;
-            auto color=r.isInteractive()?yellow:r.hazard?red:blue;
+            auto color=r.inactive?ccColor3B{145,145,150}:r.isInteractive()?yellow:r.hazard?red:blue;
             if(r.radius>0){
                 constexpr int steps=24;for(int i=0;i<steps;++i){
                     float a=6.2831853f*i/steps,b=6.2831853f*(i+1)/steps;
@@ -835,7 +867,7 @@ class $modify(DashLearnerLayer, PlayLayer) {
                     usedLabels.push_back(q);auto label=f->visualLabels[labels++];label->setVisible(true);label->setPosition(q);
                     label->setColor(color);
                     auto name=r.isInteractive()?dash::interactionName(r.interactive,r.objectId):r.hazard?(r.radius>0?"Circle hazard":"Hazard"):r.slope?"Slope":"Solid";
-                    label->setString((r.isInteractive()&&r.activation(pos.x,pos.y)?fmt::format("{} IN RANGE",name):r.right<pos.x?fmt::format("{} clear",name):fmt::format("{} {:.0f}u",name,std::max(0.f,r.left-pos.x))).c_str());
+                    label->setString((r.inactive?(r.nativeInactive?std::string("No touch"):std::string("Suspect fake orb")):r.isInteractive()&&r.activation(pos.x,pos.y)?fmt::format("{} IN RANGE",name):r.right<pos.x?fmt::format("{} clear",name):fmt::format("{} {:.0f}u",name,std::max(0.f,r.left-pos.x))).c_str());
                 }
             }
         }
@@ -951,6 +983,8 @@ class $modify(DashLearnerLayer, PlayLayer) {
         }
         f->deathRecorded=true;
         if(f->training>=3){
+            if(!f->noclip.invalid()&&object&&(trial.outcome==dash::Outcome::Hazard||trial.outcome==dash::Outcome::Solid))
+                f->planner().world.death(trial.objectId,trial.mode,player->m_vehicleSize);
             auto& memory=dual?f->planner().dualMistakes[who]:f->planner().mistakes;
             auto before=memory.size();auto corrections=memory.corrections;
             if(m_player1){auto b=body(m_player1);auto q=dual&&m_player2?body(m_player2):dash::DualBody{};f->decisions.observe(f->tick,{b.x,b.y},dual,{q.x,q.y});}

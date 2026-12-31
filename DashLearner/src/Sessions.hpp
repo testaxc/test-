@@ -45,7 +45,7 @@ private:
             if(mode!=-1&&mode!=m)return;
             bases.push_back(brain);bases.push_back(history);
             if(m>=2){auto q=brain;q+=".general";bases.push_back(q);}
-            if(m>=3)for(auto suffix:{".physics",".teach",".practice",".mistakes",".dual1.mistakes",".dual2.mistakes"}){
+            if(m>=3)for(auto suffix:{".physics",".teach",".practice",".mistakes",".dual1.mistakes",".dual2.mistakes",".world"}){
                 auto q=brain;q+=suffix;bases.push_back(q);
             }
         };

@@ -1,4 +1,4 @@
-# Dash Learner v0.6.15 — Geode source
+# Dash Learner v0.6.16 — Geode source
 Target: Windows x64, GD 2.2081, Geode SDK/loader 5.11.2.
 This is a C++ source project, not a precompiled .geode or DLL. It replaces the screen-capture Python approach; there is no Python installation required. The independent learner was compiled and exercised on Linux, but the Geode integration was not compiled here because the SDK and Windows build environment are unavailable. Do not assume the mod is runtime-tested.
 
@@ -127,3 +127,11 @@ Dark, bordered controls with clipped diagonal stripes, fixed-size press behavior
 
 ## v0.6.15 — Windows constructor hotfix
 Explicit Hybro construction fixes MSVC C2512 when resetting a training save. No save format or learner behaviour changes.
+
+## v0.6.16 — World knowledge and meaningful inputs
+- V3 and Hybro acquire a separate per-mode, per-size model from actual consecutive physics observations: speed per speed band, held/released acceleration, wave slope, takeoff impulse, gravity-switch velocity and observed landing offsets. Counts and estimates survive restarts. Ball, UFO, robot, spider and swing now use single-avatar multi-action rollouts with the learned parameters instead of raw sensor-only decisions. Cube, ship, wave and dual use their existing search plus measured parameters.
+- Actual nearby orb/pad/portal transitions provide type-specific evidence about impulses, gravity reversals, mode, size and speed changes. Solid supports and genuine native deaths are recorded by object type. Ambiguous simultaneous interactions, dubious movement and ordinary clicks are excluded where possible. Transfer uses only relative mode/type knowledge from other levels in the same slot/model, never their coordinates or click sequences. Unknown or complex triggers, moving geometry and teleport destinations remain approximate or unsupported.
+- Native No Touch interactives are excluded from activation predictions. For an airborne real press inside an orb core, three separate no-response attempts mark that particular instance as suspect; genuine responses can reverse a suspicion during manual teaching. Such suspicions never transfer to other levels. Grey overlay identifies No Touch / suspect fake orbs.
+- Edge-trigger modes no longer re-send presses merely because the native button was consumed. New airborne ball/spider presses without a plausible orb are suppressed. Mode changes invalidate cached generic plans. Brain and HUD show sampled mode observations and object-type counts.
+- The new .world sidecar follows the existing save slot, clear and recovery archive system. Old saves load without a sidecar. Marked or detected noclip intervals do not contribute to world physics; genuine practice and teaching observations do.
+- These are learned approximations, not exact native simulation or guaranteed progress. Windows compilation and in-game Nine Circles behavior remain unverified.

@@ -3,6 +3,7 @@
 #include <array>
 #include <limits>
 #include <optional>
+#include <unordered_map>
 
 namespace dash {
 constexpr std::size_t channels=18, hidden=10, modes=8;
@@ -84,9 +85,11 @@ struct Rect {
     Interactive interactive=Interactive::None;
     int objectId=0;
     unsigned identity=0; // unique within one geometry index
+    bool nativeInactive=false;
+    bool inactive=false; // native No Touch, or this instance repeatedly failed to respond
     bool isInteractive()const{return interactive!=Interactive::None;}
     bool solid()const{return !hazard&&!isInteractive();}
-    bool activation(float x,float y,float half=11.f)const{return isInteractive()&&overlaps(x,y,half,half);}
+    bool activation(float x,float y,float half=11.f)const{return isInteractive()&&!inactive&&overlaps(x,y,half,half);}
     bool shaped()const{return radius>0||corners>=3;}
     void circle(float x,float y,float r){
         cx=x;cy=y;radius=r;corners=0;slope=false;
@@ -179,6 +182,7 @@ struct Sense {
 class SensorMap {
     std::vector<Rect> objects;
     float maxWidth=0;
+    std::unordered_map<unsigned,std::size_t> identities;
 public:
     void set(std::vector<Rect> data) {
         objects=std::move(data);maxWidth=0;
@@ -186,7 +190,9 @@ public:
             !std::isfinite(r.top)||!std::isfinite(r.bottom)||r.right<r.left||r.top<r.bottom;});
         for(auto const& r:objects)maxWidth=std::max(maxWidth,r.right-r.left);
         std::sort(objects.begin(),objects.end(),[](auto a,auto b){return a.left<b.left;});
+        identities.clear();for(std::size_t i=0;i<objects.size();++i)if(objects[i].identity)identities[objects[i].identity]=i;
     }
+    void setInactive(unsigned id,bool inactive=true){if(auto it=identities.find(id);it!=identities.end())objects[it->second].inactive=objects[it->second].nativeInactive||inactive;}
     std::size_t size()const{return objects.size();}
     std::vector<Rect> nearby(float x,float behind,float ahead)const{
         std::vector<Rect> result;
@@ -206,6 +212,7 @@ public:
         for(auto it=lo;it!=objects.end()&&it->left<=x+260.f;++it){
             auto r=*it;if(r.right<x-12)continue;
             if(r.isInteractive()){
+                if(r.inactive)continue;
                 float dx=std::max(0.f,r.left-x),dy=std::max({0.f,r.bottom-y,y-r.top});
                 float d=std::hypot(dx,dy);
                 bool active=r.activation(x,y);
