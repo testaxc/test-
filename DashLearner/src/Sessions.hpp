@@ -1,13 +1,13 @@
 #pragma once
 #include "History.hpp"
-#include "PredictLearner.hpp"
+#include "Hybro.hpp"
 #include <chrono>
 #include <set>
 
 namespace dash {
 constexpr unsigned sessionCount=6;
 struct SessionPaths {
-    std::filesystem::path timing,neuro,timingHistory,neuroHistory,local,localHistory,predict,predictHistory;
+    std::filesystem::path timing,neuro,timingHistory,neuroHistory,local,localHistory,predict,predictHistory,hybro,hybroHistory;
 };
 class SessionStore {
     std::filesystem::path root;
@@ -17,7 +17,7 @@ public:
     SessionStore(std::filesystem::path dir,std::string level):root(std::move(dir)),prefix(std::move(level)){}
     SessionPaths paths(unsigned slot)const{
         auto base=prefix+(slot==1?std::string{}:"-s"+std::to_string(slot));
-        return {root/(base+"-v031.brain"),root/(base+"-neuro1.brain"),root/(base+"-timing.history"),root/(base+"-neuro.history"),root/(base+"-local2.brain"),root/(base+"-local2.history"),root/(base+"-predict1.brain"),root/(base+"-predict1.history")};
+        return {root/(base+"-v031.brain"),root/(base+"-neuro1.brain"),root/(base+"-timing.history"),root/(base+"-neuro.history"),root/(base+"-local2.brain"),root/(base+"-local2.history"),root/(base+"-predict1.brain"),root/(base+"-predict1.history"),root/(base+"-hybro1.brain"),root/(base+"-hybro1.history")};
     }
     unsigned selected()const{
         std::ifstream in(root/(prefix+"-selected.session"));unsigned n=1;
@@ -45,11 +45,12 @@ private:
             if(mode!=-1&&mode!=m)return;
             bases.push_back(brain);bases.push_back(history);
             if(m>=2){auto q=brain;q+=".general";bases.push_back(q);}
-            if(m==3)for(auto suffix:{".physics",".teach",".practice",".mistakes",".dual1.mistakes",".dual2.mistakes"}){
+            if(m>=3)for(auto suffix:{".physics",".teach",".practice",".mistakes",".dual1.mistakes",".dual2.mistakes"}){
                 auto q=brain;q+=suffix;bases.push_back(q);
             }
         };
-        add(0,p.timing,p.timingHistory);add(1,p.neuro,p.neuroHistory);add(2,p.local,p.localHistory);add(3,p.predict,p.predictHistory);
+        add(0,p.timing,p.timingHistory);add(1,p.neuro,p.neuroHistory);add(2,p.local,p.localHistory);add(3,p.predict,p.predictHistory);add(4,p.hybro,p.hybroHistory);
+        if(mode==-1||mode==4){auto n=p.hybro;n+=".neural";bases.push_back(n);}
         return bases;
     }
     bool collect(unsigned slot,int mode,std::vector<std::filesystem::path>& files)const{
@@ -87,7 +88,7 @@ private:
 public:
     // Clear only the current level, leaving a recovery archive.
     bool clear(unsigned slot,int mode=-1)const{
-        if(slot<1||slot>sessionCount||mode< -1||mode>3)return false;
+        if(slot<1||slot>sessionCount||mode< -1||mode>4)return false;
         std::vector<std::filesystem::path> files;
         return collect(slot,mode,files)&&archive(files,prefix+"-s"+std::to_string(slot));
     }
@@ -120,14 +121,16 @@ struct SessionData {
     NeuroLearner neuro;
     LocalLearner local;
     PredictLearner predict;
-    History timingHistory,neuroHistory,localHistory,predictHistory;
+    HybroLearner hybro;
+    History timingHistory,neuroHistory,localHistory,predictHistory,hybroHistory;
     bool load(SessionPaths const& p){
-        if(!SessionStore::loadBrain(timing,p.timing)||!SessionStore::loadBrain(neuro,p.neuro)||!SessionStore::loadBrain(local,p.local)||!SessionStore::loadBrain(predict,p.predict))return false;
-        if(!timingHistory.load(p.timingHistory)||!neuroHistory.load(p.neuroHistory)||!localHistory.load(p.localHistory)||!predictHistory.load(p.predictHistory))return false;
+        if(!SessionStore::loadBrain(timing,p.timing)||!SessionStore::loadBrain(neuro,p.neuro)||!SessionStore::loadBrain(local,p.local)||!SessionStore::loadBrain(predict,p.predict)||!SessionStore::loadBrain(hybro,p.hybro))return false;
+        if(!timingHistory.load(p.timingHistory)||!neuroHistory.load(p.neuroHistory)||!localHistory.load(p.localHistory)||!predictHistory.load(p.predictHistory)||!hybroHistory.load(p.hybroHistory))return false;
         if(!timingHistory.trials.empty())timing.attempts=std::max(timing.attempts,timingHistory.trials.back().attempt);
         if(!neuroHistory.trials.empty())neuro.attempts=std::max(neuro.attempts,neuroHistory.trials.back().attempt);
         if(!localHistory.trials.empty())local.attempts=std::max(local.attempts,localHistory.trials.back().attempt);
         if(!predictHistory.trials.empty())predict.attempts=std::max(predict.attempts,predictHistory.trials.back().attempt);
+        if(!hybroHistory.trials.empty())hybro.attempts=std::max(hybro.attempts,hybroHistory.trials.back().attempt);
         return true;
     }
 };
@@ -138,12 +141,13 @@ struct SessionSummary {
     float timingBest=-1,neuroBest=-1;
     std::uint64_t localAttempts=0;float localBest=-1;
     std::uint64_t predictAttempts=0;float predictBest=-1;
+    std::uint64_t hybroAttempts=0;float hybroBest=-1;
 };
 inline SessionSummary sessionSummary(SessionStore const& store,unsigned slot){
     SessionSummary s;s.slot=slot;
-    auto p=store.paths(slot);Learner t;NeuroLearner n;LocalLearner l;PredictLearner v;
-    s.valid=SessionStore::loadBrain(t,p.timing)&&SessionStore::loadBrain(n,p.neuro)&&SessionStore::loadBrain(l,p.local)&&SessionStore::loadBrain(v,p.predict);
-    s.timingAttempts=t.attempts;s.neuroAttempts=n.attempts;s.timingBest=t.best.percent;s.neuroBest=n.best.percent;s.localAttempts=l.attempts;s.localBest=l.best.percent;s.predictAttempts=v.attempts;s.predictBest=v.best.percent;
+    auto p=store.paths(slot);Learner t;NeuroLearner n;LocalLearner l;PredictLearner v;HybroLearner h;
+    s.valid=SessionStore::loadBrain(t,p.timing)&&SessionStore::loadBrain(n,p.neuro)&&SessionStore::loadBrain(l,p.local)&&SessionStore::loadBrain(v,p.predict)&&SessionStore::loadBrain(h,p.hybro);
+    s.timingAttempts=t.attempts;s.neuroAttempts=n.attempts;s.timingBest=t.best.percent;s.neuroBest=n.best.percent;s.localAttempts=l.attempts;s.localBest=l.best.percent;s.predictAttempts=v.attempts;s.predictBest=v.best.percent;s.hybroAttempts=h.attempts;s.hybroBest=h.best.percent;
     return s;
 }
 }

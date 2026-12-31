@@ -90,8 +90,8 @@ class CubePlanner{
         unsigned count=1;
         std::uint64_t used=0;
     };
-    static bool step(State& s,bool down,PhysicsEstimate const& p,std::vector<Rect> const& rects,float padding,MistakeMemory const* memory){
-        float oldY=s.y,oldX=s.x;bool wasGround=s.ground, jumped=down&&s.ground;constexpr float half=12.f,bodyHalf=15.f;
+    static bool step(State& s,bool down,PhysicsEstimate const& p,std::vector<Rect> const& rects,float padding,MistakeMemory const* memory,float size){
+        float oldY=s.y,oldX=s.x;bool wasGround=s.ground, jumped=down&&s.ground;float half=12.f*size,bodyHalf=15.f*size;
         // A simulated interaction is one-shot per route; never a physical wall.
         // Held input can buffer a press until an orb enters activation range.
         bool activated=false;
@@ -108,23 +108,17 @@ class CubePlanner{
         else if(down&&s.ground){s.v=p.jump*s.g;s.ground=false;s.cost+=.85f;}
         s.x+=p.speed;s.y+=s.v;s.v=std::max(-3.75f,s.v*s.g-p.gravity)*s.g;
         s.ground=false;
-        // A surface can support the cube only when approached from above.
+        // Solid platforms have a walkable gravity-facing surface; contact
+        // with a side/underside remains fatal. Slopes can carry an already
+        // supported body upward without pretending a vertical wall is a ramp.
         float landing=p.hasFloor&&s.g==(p.flipped?-1.f:1.f)?p.floor*s.g:-1e8f;
         Rect const* support=nullptr;
-        if(s.v*s.g<=0||wasGround&&!jumped){
-            for(auto const& r:rects)if(r.solid()&&!r.slope&&s.x+half>r.left&&s.x-half<r.right){
-                float surface=s.g>0?r.high(s.x-half,s.x+half):r.low(s.x-half,s.x+half);
-                float before=s.g>0?r.high(oldX-half,oldX+half):r.low(oldX-half,oldX+half);
-                if((oldY-before)*s.g>=bodyHalf-1.4f&&(s.y-surface)*s.g<=bodyHalf)
-                    landing=std::max(landing,surface*s.g+bodyHalf);
+        if(!jumped&&(s.v*s.g<=0||wasGround)){
+            if(oldY*s.g<landing-1.5f||s.y*s.g>landing+.35f)landing=-1e8f;
+            for(auto const& r:rects)if(auto surface=supportContact(r,oldX,oldY,s.x,s.y,s.g,half,bodyHalf,wasGround)){
+                if(*surface>landing){landing=*surface;support=&r;}
             }
-            if(s.y*s.g<=landing&&oldY*s.g>=landing-2.f){s.y=landing*s.g;s.v=0;s.ground=true;}
-            for(auto const& r:rects)if(r.slope&&r.floorSlope==(s.g>0)&&r.solid()&&s.x>=r.left&&s.x<=r.right){
-                float before=r.surface(oldX)*s.g+bodyHalf,after=r.surface(s.x)*s.g+bodyHalf;
-                if(oldY*s.g>=before-3.f&&s.y*s.g<=after+1.f&&!jumped){
-                    s.y=after*s.g;s.v=0;s.ground=true;support=&r;
-                }
-            }
+            if(landing>-1e7f){s.y=landing*s.g;s.v=0;s.ground=true;}
         }
         float extra=memory?memory->margin(s.x,s.y,Mode::Cube):0.f;
         for(auto const& r:rects){
@@ -143,7 +137,10 @@ class CubePlanner{
                 }
             }else{
                 // Touching the top is allowed; an overlapping side or underside is fatal.
-                if(&r!=support&&r.overlaps(s.x,s.y,half-1+extra,half-1+extra))return false;
+                // Do not grow a solid into its own legal landing surface.
+                float solidX=std::min(bodyHalf-.6f,std::max(1.f,half-size+std::min(extra,2.f)));
+                float solidY=std::min(bodyHalf-.8f,std::max(1.f,half-size));
+                if(&r!=support&&r.overlaps(s.x,s.y,solidX,solidY))return false;
             }
         }
         ++s.survived;return true;
@@ -157,7 +154,7 @@ class CubePlanner{
         if(a.survived!=b.survived)return a.survived>b.survived;
         return a.cost<b.cost;
     }
-    static State branch(bool first,float x,float y,float v,bool grounded,bool held,PhysicsEstimate const& model,std::vector<Rect> const& rects,float padding,MistakeMemory const* memory,bool buffered,int commitment){
+    static State branch(bool first,float x,float y,float v,bool grounded,bool held,PhysicsEstimate const& model,std::vector<Rect> const& rects,float padding,MistakeMemory const* memory,bool buffered,int commitment,float size){
         State initial;initial.x=x;initial.y=y;initial.v=v;initial.ground=grounded;initial.held=held;initial.g=model.flipped?-1.f:1.f;initial.orbArmed=held&&buffered;initial.first=first;initial.points[0]={x,y};
         State best=initial;std::vector<State> beam{initial};
         int stepSize=std::max(stride,std::clamp(commitment,1,24));
@@ -168,7 +165,7 @@ class CubePlanner{
                 auto s=old;s.cost+=down?.045f:0.f;if(down!=old.held)s.cost+=.035f;if(down&&!old.held)s.orbArmed=true;if(!down)s.orbArmed=false;s.held=down;
                 if(memory)s.cost+=memory->penalty(s.x,s.y,s.v,Mode::Cube,s.ground,s.g<0,down)*1.8f;
                 bool alive=true;
-                for(int k=0;k<std::min(stepSize,horizon-spent);++k)if(!step(s,down,model,rects,padding,memory)){alive=false;break;}
+                for(int k=0;k<std::min(stepSize,horizon-spent);++k)if(!step(s,down,model,rects,padding,memory,size)){alive=false;break;}
                 if(s.count<s.points.size())s.points[s.count++]={s.x,s.y};
                 if(better(s,best))best=s;
                 if(alive)next.push_back(s);
@@ -191,9 +188,10 @@ public:
         }
         return arc;
     }
-    Prediction plan(float x,float y,bool grounded,bool held,PhysicsEstimate const& model,std::vector<Rect> const& all,float padding=0,MistakeMemory const* memory=nullptr,float bias=0,bool buffered=false,int commitment=1)const{
-        auto up=branch(false,x,y,model.velocity,grounded,held,model,all,padding,memory,buffered,commitment);
-        auto down=branch(true,x,y,model.velocity,grounded,held,model,all,padding,memory,buffered,commitment);
+    Prediction plan(float x,float y,bool grounded,bool held,PhysicsEstimate const& model,std::vector<Rect> const& all,float padding=0,MistakeMemory const* memory=nullptr,float bias=0,bool buffered=false,int commitment=1,float size=1.f)const{
+        size=std::clamp(size,.5f,1.5f);
+        auto up=branch(false,x,y,model.velocity,grounded,held,model,all,padding,memory,buffered,commitment,size);
+        auto down=branch(true,x,y,model.velocity,grounded,held,model,all,padding,memory,buffered,commitment,size);
         if(up.survived==down.survived)down.cost-=bias;
         bool press=better(down,up);auto const& a=press?down:up;auto const& b=press?up:down;
         Prediction p;p.held=press;p.valid=true;p.safeTicks=a.survived;p.rejectedTicks=b.survived;
@@ -217,7 +215,7 @@ class ModeTrajectory {
         int alive=0;
         std::unordered_set<std::size_t> used;
         for(int t=0;t<horizon;++t){
-            float ox=x,oy=y;bool teleport=false;
+            float ox=x,oy=y;bool teleport=false,wasGround=ground;
             switch(mode){
             case Mode::Wave:v=(down?1.f:-1.f)*g*speed*(size<.8f?2.f:1.f);break;
             case Mode::Ship:v=std::clamp(v+(down?.075f:-.055f)*g,-2.2f,2.2f);break;
@@ -249,15 +247,17 @@ class ModeTrajectory {
             }
             x+=speed;if(!teleport)y+=v;
             bool hit=false,land=false;
+            Rect const* platform=nullptr;
+            bool canLand=mode==Mode::Cube||mode==Mode::Robot||mode==Mode::Ball||mode==Mode::Spider;
+            float support=-1e9f;
+            if(canLand&&!teleport&&v*g<=.2f){
+                for(auto const& r:rects)if(auto h=supportContact(r,ox,oy,x,y,g,half,15.f*size,wasGround))
+                    if(*h>support){support=*h;platform=&r;}
+                if(platform){y=support*g;v=0;land=true;}
+            }
             for(auto const& r:rects){
-                if(r.isInteractive()||!r.overlaps(x,y,half,half))continue;
-                bool canLand=mode==Mode::Cube||mode==Mode::Robot||mode==Mode::Ball||mode==Mode::Spider;
-                float surface=g>0?r.high(x,x):r.low(x,x);
-                float oldSurface=g>0?r.high(ox,ox):r.low(ox,ox);
-                if(!r.hazard&&canLand&&(!r.slope||r.floorSlope==(g>0))&&
-                     (oy-oldSurface)*g>=half-2.f&&v*g<=.2f){
-                    y=surface+half*g;v=0;land=true;
-                }else {hit=true;break;}
+                if(r.isInteractive()||&r==platform)continue;
+                if(r.overlaps(x,y,half,half)){hit=true;break;}
             }
             ground=land||teleport;
             if(hit){points.push_back({x,y});break;}
@@ -306,7 +306,8 @@ class FlightPlanner {
                     for(auto const& r:rects){
                         if(r.isInteractive())continue;
                         if(r.right<s.x-half-extra||r.left>s.x+half+extra)continue;
-                        if(r.overlaps(s.x,s.y,half+extra,half+extra)){alive=false;break;}
+                        float margin=r.hazard?extra:std::min(extra,1.f);
+                        if(r.overlaps(s.x,s.y,half+margin,half+margin)){alive=false;break;}
                         float low=r.low(s.x-half,s.x+half),high=r.high(s.x-half,s.x+half);
                         if(high<=s.y)below=std::min(below,s.y-high);
                         if(low>=s.y)above=std::min(above,low-s.y);
@@ -430,7 +431,19 @@ public:
             else if(tick-pendingTick>8)pendingInteraction=0;
         }
         if(physics.flipped!=flipped){physics.reset();physics.flipped=flipped;planTick=-1;}
-        float g=flipped?-1.f:1.f;physics.observe(x,y*g,ground,button,tick,nativeVelocity*g,nativeSpeed);
+        float g=flipped?-1.f:1.f;
+        bool hadFloor=physics.hasFloor;float knownFloor=physics.floor;
+        physics.observe(x,y*g,ground,button,tick,nativeVelocity*g,nativeSpeed);
+        if(ground){
+            // Grounded on an indexed object is not evidence of an infinite
+            // implicit floor at that height (especially a StartPos).
+            float size=std::clamp(vehicleSize,.5f,1.5f);
+            for(auto const& r:map.nearby(x,18*size,18*size)){
+                if(auto hit=supportContact(r,x,y,x,y,g,12*size,15*size,true);hit&&std::abs(*hit-y*g)<=1.5f){
+                    physics.hasFloor=hadFloor;physics.floor=knownFloor;break;
+                }
+            }
+        }
         bool wasPlanning=planning;planning=true;
         if(planning&&!wasPlanning){resetAction();running=true;nextDecision=tick;}
         noteBest(percent,tick);positive=percent+burstBonus;
@@ -455,7 +468,7 @@ public:
                 +mistakes.generalPenalty(s,false)-mistakes.generalPenalty(s,true);
             auto remaining=visible;
             std::erase_if(remaining,[&](auto const& r){return r.identity&&activated.contains(r.identity);});
-            prediction=planner.plan(x,y,ground,button,model,remaining,pad,&mistakes,bias,actualOrbArmed,commitment);
+            prediction=planner.plan(x,y,ground,button,model,remaining,pad,&mistakes,bias,actualOrbArmed,commitment,vehicleSize);
 
         }
         held=prediction.held;current=s.mode;return held;

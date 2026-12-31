@@ -3,7 +3,7 @@
   "gd": {"win": "2.2081"},
   "id": "ccoil.dashlearner",
   "name": "Dash Learner",
-  "version": "v0.6.13",
+  "version": "v0.6.14",
   "developer": "C_Coil",
-  "description": "Physics-step-aware input timing, automatic practice and refreshed controls."
+  "description": "Hybro hybrid learner, improved Neuro, and solid/slope collision refinements."
 }

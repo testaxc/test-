@@ -62,19 +62,17 @@ class DualPlanner {
                 break;
         }
         b.x+=b.speed;b.y+=b.v;b.ground=false;
+        Rect const* platform=nullptr;
         if(walking(b.mode)&&b.v*b.g<=.2f){
             float support=-1e9f;
             if(b.implicit&&(oy-b.baseline)*b.g>=-2.f&&(b.y-b.baseline)*b.g<=0)support=b.baseline*b.g;
-            for(auto const&r:rs)if(r.solid()&&b.x+half>r.left&&b.x-half<r.right&&(!r.slope||r.floorSlope==(b.g>0))){
-                float surface=b.g>0?r.high(b.x-half,b.x+half):r.low(b.x-half,b.x+half);
-                float before=b.g>0?r.high(ox-half,ox+half):r.low(ox-half,ox+half);
-                if((oy-before)*b.g>=body-2.f&&(b.y-surface)*b.g<=body)support=std::max(support,surface*b.g+body);
-            }
+            for(auto const& r:rs)if(auto surface=supportContact(r,ox,oy,b.x,b.y,b.g,half,body,wasGround))
+                if(*surface>support){support=*surface;platform=&r;}
             if(support>-1e8f){b.y=support*b.g;b.v=0;b.ground=true;}
         }
         for(auto const&r:rs){
             if(r.isInteractive()||r.right<b.x-half-5||r.left>b.x+half+5)continue;
-            if(r.overlaps(b.x,b.y,half,half))return false;
+            if(&r!=platform&&r.overlaps(b.x,b.y,half,half))return false;
             if(r.hazard&&r.overlaps(b.x,b.y,half+3,half+3))cost+=.08f;
         }
         if(wasGround&&!b.ground&&b.mode==Mode::Ball&&press)cost+=.05f;

@@ -2,6 +2,7 @@
 #include "Learner.hpp"
 #include <array>
 #include <limits>
+#include <optional>
 
 namespace dash {
 constexpr std::size_t channels=18, hidden=10, modes=8;
@@ -150,6 +151,22 @@ struct Rect {
         return y+hy>lo&&y-hy<hi;
     }
 };
+// Resolve only a gravity-facing support crossing. A newly entered solid
+// cannot lift the player up its side; an already supported incline may rise.
+inline std::optional<float> supportContact(Rect const& r,float ox,float oy,float x,float y,float gravity,float foot,float bodyHalf,bool wasGround){
+    if(!r.solid()||(r.slope&&r.floorSlope!=(gravity>0))||x+foot<=r.left||x-foot>=r.right)return std::nullopt;
+    bool oldOverlap=ox+foot>r.left&&ox-foot<r.right;
+    auto height=[&](float cx){
+        if(r.slope)return r.surface(cx);
+        return gravity>0?r.high(cx-foot,cx+foot):r.low(cx-foot,cx+foot);
+    };
+    float target=height(x)*gravity+bodyHalf,previous=oldOverlap?height(ox)*gravity+bodyHalf:target;
+    float oldFoot=oy*gravity,newFoot=y*gravity;
+    bool follows=oldOverlap&&wasGround&&(r.slope||r.corners>=3)&&std::abs(oldFoot-previous)<=1.5f&&std::abs(target-previous)<=3.f*std::abs(x-ox)+1.5f;
+    if(oldFoot<previous-1.5f||(!follows&&newFoot>target+.35f))return std::nullopt;
+    if(oldFoot<target-1.5f&&!follows)return std::nullopt;
+    return target;
+}
 struct Sense {
     std::array<float,channels> input{};
     Mode mode=Mode::Cube;
@@ -191,7 +208,12 @@ public:
             if(r.isInteractive()){
                 float dx=std::max(0.f,r.left-x),dy=std::max({0.f,r.bottom-y,y-r.top});
                 float d=std::hypot(dx,dy);
-                if(d<s.interactiveDistance){s.interactiveDistance=d;s.interactive=r.interactive;s.canActivate=r.activation(x,y);}
+                bool active=r.activation(x,y);
+                bool orbNow=isOrb(r.interactive)&&active;
+                bool existingOrb=isOrb(s.interactive)&&s.canActivate;
+                if((orbNow&&!existingOrb)||(orbNow==existingOrb&&d<s.interactiveDistance)){
+                    s.interactiveDistance=d;s.interactive=r.interactive;s.canActivate=active;
+                }
                 continue;
             }
             float dist=std::max(0.f,r.left-x-10.f);
@@ -205,6 +227,12 @@ public:
             }
             // Low floor surfaces are boundaries, not hazards in the player's lane.
             if(!r.hazard && top<=-10.f)continue;
+            // The slope currently supporting a walking avatar isn't a wall
+            // simply because its forward edge rises into the sensor lanes.
+            if(grounded&&r.slope&&(mode==Mode::Cube||mode==Mode::Ball||mode==Mode::Robot||mode==Mode::Spider)){
+                float sign=flipped?-1.f:1.f;
+                if(auto h=supportContact(r,x,y,x,y,sign,12.f,15.f,true);h&&std::abs(*h-y*sign)<=1.5f)continue;
+            }
             for(int lane=0;lane<3;++lane){
                 constexpr float lower[]={-16.f,17.f,48.f};
                 constexpr float upper[]={17.f,48.f,100.f};
@@ -269,6 +297,8 @@ struct Genome {
                 prior=2.7f*(a[6]-a[7])-.9f*a[8]+1.2f*(a[0]-a[1])-.15f;
                 break;
         }
+        if(isOrb(s.interactive)&&s.canActivate&&a[12]<.5f)
+            prior+=s.interactive==Interactive::YellowOrb||s.interactive==Interactive::PinkOrb||s.interactive==Interactive::RedOrb?1.25f:.35f;
         return prior+bias[k]+brain[k].output(s)+(a[12]>.5f?releaseBias[k]:0.f);
     }
 };
@@ -290,16 +320,16 @@ public:
     }
     void begin(){
         ++attempts;running=true;held=false;nextDecision=0;decisions=0;candidate=bestGenome;current=Mode::Cube;
-        if(attempts==1)return; // First attempt evaluates the sensor prior.
+        if(attempts==1||(stale>=6&&attempts%8==0))return; // Periodic unchanged elite retest distinguishes luck from mutation.
         std::size_t mode=static_cast<std::size_t>(frontier);
-        float strength=stale>80?.65f:stale>25?.30f:.12f;
+        float strength=stale>60?.75f:stale>18?.30f:.12f;
         if(attempts%11==0)strength*=2.2f;
         // Mutate actual policy weights and thresholds, mostly the mode at the last failure.
         for(auto& w:candidate.brain[mode].weights)
             if((rng()%4)==0)w=std::clamp(w+noise(strength),-5.f,5.f);
         candidate.bias[mode]=std::clamp(candidate.bias[mode]+noise(strength*.7f),-3.f,3.f);
         candidate.releaseBias[mode]=std::clamp(candidate.releaseBias[mode]+noise(strength*.7f),-3.f,3.f);
-        if(stale>120&&attempts%9==0){
+        if(stale>60&&attempts%9==0){
             // Plateau escape: re-seed a subset rather than slightly perturb everything forever.
             for(auto& w:candidate.brain[mode].weights)if(rng()%3==0)w=noise(.5f);
             candidate.bias[mode]=noise(.6f);
@@ -310,10 +340,12 @@ public:
         if(tick<nextDecision)return held;
         ++decisions;lastOutput=candidate.decision(s);
         nextDecision=tick+4; // Up to ~60 decisions per second at 240 game ticks.
-        bool next=lastOutput>0.f;
+        // Interactive inputs are edges, not just proximity to solids. Brake
+        // incidental rapid reversals with a small mode-independent deadband.
+        bool next=lastOutput>(held?-.20f:.20f);
         // For tap-based modes allow a press to be delivered before re-evaluation.
         bool tap=s.mode==Mode::Cube||s.mode==Mode::Ball||s.mode==Mode::Spider||s.mode==Mode::Ufo;
-        if(next&&!held&&tap)nextDecision=tick+8;
+        if(next&&!held&&tap)nextDecision=tick+6;
         if(!next&&held&&tap)nextDecision=tick+4;
         held=next;return held;
     }
@@ -321,8 +353,8 @@ public:
         if(!running)return false;
         running=false;held=false;last=s;frontier=current;
         if(won){++wins;s.percent=100.f;}else ++deaths;
-        bool better=s.percent>best.percent+.0001f ||
-          (std::abs(s.percent-best.percent)<=.0001f && s.tick>best.tick);
+        // Do not reward merely surviving longer at an unchanged position.
+        bool better=s.percent>best.percent+.0001f;
         if(better||won){best=s;bestGenome=candidate;++improvements;stale=0;return true;}
         ++stale;return false;
     }

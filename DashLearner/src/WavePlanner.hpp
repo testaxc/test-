@@ -44,7 +44,8 @@ class WavePlanner {
                     float below=1e4f,above=1e4f;
                     float extra=memory?std::min(1.25f,memory->margin(px,s.y,Mode::Wave)*.5f):0.f;
                     for(auto r:slices[t].objects){
-                        if(r->overlaps(px,s.y,half+extra,half+extra)){alive=false;break;}
+                        float margin=r->hazard?extra:std::min(1.f,extra);
+                        if(r->overlaps(px,s.y,half+margin,half+margin)){alive=false;break;}
                         auto lo=r->low(px-half,px+half),hi=r->high(px-half,px+half);
                         if(hi<=s.y)below=std::min(below,s.y-hi);
                         if(lo>=s.y)above=std::min(above,lo-s.y);

@@ -27,5 +27,8 @@ int main(){
     loaded.decide(ship,0);loaded.finish({20,250,1.},false);
     loaded.begin();assert(loaded.frontier==dash::Mode::Ship);
     assert(loaded.candidate.brain[0].weights==loaded.bestGenome.brain[0].weights);
+    dash::Genome policy;auto orbital=far;orbital.interactive=dash::Interactive::YellowOrb;orbital.canActivate=true;
+    assert(policy.decision(orbital)>policy.decision(far));
+    loaded.begin();auto before=loaded.best.percent;assert(!loaded.finish({before,99999,100.},false));
     std::cout<<"Sensor and neuroevolution tests passed\n";
 }

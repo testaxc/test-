@@ -34,7 +34,7 @@ int main(){
     dash::SessionData all;assert(all.load(p2)&&all.neuro.attempts==0);
     dash::SessionData intact;assert(intact.load(p1)&&intact.timing.best.percent==14);
     assert(std::filesystem::exists(dir/"cleared-training"));
-    assert(!store.clear(99)&&!store.clear(1,4));
+    assert(!store.clear(99)&&!store.clear(1,5));
     std::ofstream(store.paths(3).timing)<<"corrupt";
     dash::SessionData broken;assert(!broken.load(store.paths(3)));
     assert(!store.select(99)&&store.selected()==1);
